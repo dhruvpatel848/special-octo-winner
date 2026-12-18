@@ -1,0 +1,97 @@
+# Aegis Autonomous Cyber Defense: optional containerised deployment.
+#
+# NOTE: this file was written but NOT executed on the development host (Docker was
+# intentionally not installed there). The verified path is the local-process sandbox
+# started by scripts/start.sh / scripts/start.ps1. Treat this as a reference deployment.
+#
+#   docker compose up --build     ->  UI http://localhost:8080 , API http://localhost:8000/docs
+#
+# Safety properties:
+#  * Sandbox services sit on an `internal` network: no route to the internet.
+#  * The backend never gets the Docker socket; it controls services only through their
+#    token-protected /mgmt HTTP API and a shared state volume (no arbitrary execution).
+#  * All containers run as non-root with CPU/memory limits and no extra capabilities.
+
+x-sandbox: &sandbox
+  build: ./sandbox
+  image: aegis-sandbox:local
+  environment:
+    SANDBOX_MGMT_TOKEN: ${SANDBOX_MGMT_TOKEN:-aegis-demo-mgmt-token}
+  volumes:
+    - sandbox-state:/runtime/state
+  networks: [sandbox]
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 128m
+  cpus: 0.25
+  restart: unless-stopped
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: aegis-backend:local
+    environment:
+      CYBER_DATA_DIR: /data
+      SANDBOX_RUNTIME: /runtime
+      SANDBOX_EXTERNAL: "1"
+      SANDBOX_MGMT_TOKEN: ${SANDBOX_MGMT_TOKEN:-aegis-demo-mgmt-token}
+      SANDBOX_IDENTITY_URL: http://sandbox-identity:8080
+      SANDBOX_APP_URL: http://sandbox-app:8080
+      SANDBOX_DB_URL: http://sandbox-db:8080
+      SANDBOX_PORTAL_URL: http://sandbox-portal:8080
+      SANDBOX_STANDBY_URL: http://sandbox-standby:8080
+      LLM_MODE: ${LLM_MODE:-auto}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      DEMO_PACING: ${DEMO_PACING:-5.0}
+      CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
+    volumes:
+      - backend-data:/data
+      - sandbox-state:/runtime/state
+    ports: ["8000:8000"]
+    networks: [sandbox, edge]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    cpus: 1.5
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 10s
+      retries: 12
+
+  sandbox-identity:
+    <<: *sandbox
+    command: ["--name", "identity", "--state", "/runtime/state/identity.json", "--peers", "{}"]
+  sandbox-db:
+    <<: *sandbox
+    command: ["--name", "db", "--state", "/runtime/state/db.json", "--peers", '{"identity":"http://sandbox-identity:8080"}']
+  sandbox-app:
+    <<: *sandbox
+    command: ["--name", "app", "--state", "/runtime/state/app.json", "--peers", '{"identity":"http://sandbox-identity:8080","db":"http://sandbox-db:8080"}']
+  sandbox-standby:
+    <<: *sandbox
+    command: ["--name", "standby", "--state", "/runtime/state/standby.json", "--peers", '{"identity":"http://sandbox-identity:8080","db":"http://sandbox-db:8080"}']
+  sandbox-portal:
+    <<: *sandbox
+    command: ["--name", "portal", "--state", "/runtime/state/portal.json", "--peers", '{"app":"http://sandbox-app:8080"}']
+
+  frontend:
+    build: ./frontend
+    image: aegis-frontend:local
+    ports: ["8080:80"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks: [edge]
+
+networks:
+  sandbox:
+    internal: true   # no external network access for sandbox services
+  edge: {}
+
+volumes:
+  backend-data: {}
+  sandbox-state: {}

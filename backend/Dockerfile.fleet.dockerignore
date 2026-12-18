@@ -1,0 +1,15 @@
+**
+!backend/
+!backend/app/
+!backend/app/**/*.py
+!backend/requirements.txt
+!frontend/
+!frontend/package*.json
+!frontend/tsconfig.app.json
+!frontend/vite.fleet.ts
+!frontend/fleet/
+!frontend/fleet/*.tsx
+!frontend/fleet/*.js
+!frontend/fleet/*.css
+!frontend/fleet/*.html
+!frontend/fleet/*.json

@@ -1,0 +1,15 @@
+backend/.venv/
+backend/.env
+backend/data/
+backend/data_test/
+**/__pycache__/
+sandbox/runtime/
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+screenshots/
+*.log
+.npm-temp/
+.claude/
+scroll-world/

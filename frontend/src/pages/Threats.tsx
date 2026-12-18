@@ -1,0 +1,144 @@
+import { Ban, Lightbulb, ShieldAlert, ShieldCheck, Undo2 } from 'lucide-react'
+import * as React from 'react'
+import { AssetDrawer } from '@/components/AssetDrawer'
+import { DataTable, ExecBadge, JsonView, SeverityBadge, StatusBadge } from '@/components/domain'
+import { InsightBlock } from '@/components/mission/Widgets'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardBody, CardHeader } from '@/components/ui/card'
+import { Input, Select } from '@/components/ui/input'
+import { Empty, PageHeader, Stat } from '@/components/ui/misc'
+import { Sheet } from '@/components/ui/sheet'
+import { useApi } from '@/lib/api'
+import { useMission } from '@/lib/mission'
+import { fmtDateTime } from '@/lib/utils'
+
+export default function Threats() {
+  const { mission } = useMission()
+  const { data: alerts } = useApi<any[]>('/api/alerts', ['evidence', 'reset', 'mission'], 500)
+  const [sev, setSev] = React.useState('')
+  const [st, setSt] = React.useState('')
+  const [src, setSrc] = React.useState('')
+  const [q, setQ] = React.useState('')
+  const [asset, setAsset] = React.useState<string | null>(null)
+  const [alert, setAlert] = React.useState<any | null>(null)
+  const th = mission?.state?.threats
+  const cont = mission?.state?.containment
+  const pol = mission?.state?.policy
+  const rows = (alerts ?? []).filter((a) => (!sev || a.severity === sev) && (!st || a.status === st) && (!src || a.source === src) &&
+    (!q || (a.title + a.rule + (a.asset_id ?? '')).toLowerCase().includes(q.toLowerCase())))
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Threat Detection & Containment Center" subtitle="Behavioural rules over this machine's live telemetry · evidence correlation · policy-gated containment" icon={<ShieldAlert />} />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="Correlated findings" value={th?.findings?.length ?? 0} sub={th ? (th.incident ? `confidence ${Math.round(th.incident.confidence * 100)}% · ${th.incident.independent_sources} sources` : `${th.rule_hits} rule hits`) : 'no mission yet'} />
+        <Stat label="Compromised hosts" value={th?.compromised_hosts?.length ?? 0} tone="text-crit" sub={th?.compromised_hosts?.join(', ') || '—'} />
+        <Stat label="Attacker infrastructure" value={th?.attacker_ips?.length ?? 0} sub={th?.attacker_ips?.join(', ') || '—'} />
+        <Stat label="Containment" value={cont ? (cont.verified ? 'Verified' : 'Incomplete') : '—'} tone={cont?.verified ? 'text-ok' : cont ? 'text-crit' : 'text-ink-100'}
+          sub={cont ? `${cont.results.filter((r: any) => r.executed).length} actions executed` : 'not started'} />
+      </div>
+
+      {th && (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <Card>
+            <CardHeader title="Correlated threat findings" subtitle="Per-asset evidence fusion (noisy-OR confidence)" icon={<ShieldAlert />} />
+            <CardBody className="space-y-2">
+              <InsightBlock insight={th.insight} />
+              {th.findings.map((f: any) => f.rule ? (
+                <button key={f.key} onClick={() => setAsset(f.asset_id)} className="w-full cursor-pointer rounded-lg border border-ink-750 bg-ink-900/50 p-3 text-left hover:border-ink-600">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SeverityBadge value={f.severity} /><span className="font-medium text-ink-100">{f.title}</span>
+                    <span className="ml-auto font-mono text-xs text-ink-300">conf {f.confidence.toFixed(2)}</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {[f.rule, f.technique, f.source].map((r: string) => <span key={r} className="rounded border border-ink-600 px-1.5 py-0.5 font-mono text-[10px] text-ink-300">{r}</span>)}
+                  </div>
+                  <div className="mt-1 truncate text-[11px] text-ink-400">{Object.entries(f.evidence ?? {}).filter(([, v]) => v !== null && typeof v !== 'object').slice(0, 4).map(([k, v]) => `${k}: ${v}`).join(' · ')}</div>
+                </button>
+              ) : (
+                <button key={f.id} onClick={() => setAsset(f.asset_id)} className="w-full cursor-pointer rounded-lg border border-ink-750 bg-ink-900/50 p-3 text-left hover:border-ink-600">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SeverityBadge value={f.severity} /><span className="font-medium text-ink-100">{f.hostname}</span>
+                    <Badge tone={f.role === 'compromised' ? 'crit' : f.role === 'ot_targeted' ? 'warn' : 'high'}>{f.role}</Badge>
+                    <span className="ml-auto font-mono text-xs text-ink-300">conf {f.confidence.toFixed(2)}</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">{f.rules.map((r: string) => <span key={r} className="rounded border border-ink-600 px-1.5 py-0.5 font-mono text-[10px] text-ink-300">{r}</span>)}</div>
+                  <div className="mt-1 text-[11px] text-ink-400">sources: {f.sources.join(', ')}{f.kev_exposed ? ' · KEV exposed' : ''}</div>
+                </button>
+              ))}
+            </CardBody>
+          </Card>
+          <Card>
+            <CardHeader title="Containment decisions & execution" subtitle="Least-disruptive actions, policy decisions and independent verification" icon={<ShieldCheck />} />
+            <CardBody className="space-y-3">
+              {pol?.actions?.length ? pol.actions.map((a: any, i: number) => {
+                const res = cont?.results?.find((r: any) => r.action === `${a.type}:${a.target ?? a.asset_id}`)
+                return (
+                  <div key={i} className="rounded-lg border border-ink-750 bg-ink-900/50 p-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[13px] text-ink-100">{a.type}</span><span className="max-w-[340px] truncate text-ink-300" title={a.target ?? a.asset_id}>{a.target ?? a.asset_id}</span>
+                      <Badge tone={a.decision === 'allow' ? 'ok' : a.decision === 'require_approval' ? 'warn' : a.decision === 'recommend_only' ? 'info' : 'crit'}>{a.decision.replace('_', ' ')}</Badge>
+                      {a.policies.map((p: string) => <Badge key={p}>{p}</Badge>)}
+                      {res && <span className="ml-auto flex items-center gap-2"><ExecBadge value={res.execution ?? 'system'} />{res.executed ? <StatusBadge value={res.verified || res.status === 'verified' ? 'completed' : 'failed'} /> : <StatusBadge value="rejected" />}</span>}
+                    </div>
+                    {a.reasons?.length > 0 && <p className="mt-1 text-xs text-ink-400">{a.reasons.join('; ')}</p>}
+                    {res?.result && <details className="mt-1"><summary className="cursor-pointer text-xs text-accent">Execution result</summary><JsonView data={res.result} maxHeight="max-h-48" /></details>}
+                    {res?.verification && <details className="mt-1"><summary className="cursor-pointer text-xs text-accent">Independent connectivity checks</summary><JsonView data={res.verification} maxHeight="max-h-48" /></details>}
+                  </div>
+                )
+              }) : <Empty title="No containment plan yet" />}
+              {cont?.recommendations?.map((r: any, i: number) => (
+                <div key={i} className="flex gap-2 rounded-lg border border-info/30 bg-info/5 p-3 text-[13px]">
+                  <Lightbulb className="mt-0.5 size-4 shrink-0 text-info" />
+                  <div><div className="text-ink-100">{r.action ? `Recommendation · ${r.action}` : 'Recommendation'} ({r.policies.join(', ')})</div><div className="font-mono text-xs text-ink-300">{r.recommendation}</div></div>
+                </div>
+              ))}
+              {cont?.denied?.map((d: any, i: number) => (
+                <div key={i} className="flex gap-2 rounded-lg border border-crit/30 bg-crit/5 p-3 text-[13px]">
+                  <Ban className="mt-0.5 size-4 shrink-0 text-crit" />
+                  <div><div className="text-ink-100">Refused: <span className="font-mono">{d.action}</span></div><div className="text-xs text-ink-300">{d.reasons.join('; ')}</div></div>
+                </div>
+              ))}
+              {cont?.rollback_plan?.length > 0 && (
+                <div className="rounded-lg border border-ink-750 p-3">
+                  <div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-wider text-ink-400"><Undo2 className="size-3.5" />Rollback plan</div>
+                  {cont.rollback_plan.map((r: any, i: number) => <div key={i} className="text-xs text-ink-300"><span className="font-mono text-ink-200">{r.action}</span> → {r.rollback}</div>)}
+                </div>
+              )}
+              {cont?.insight && <InsightBlock insight={cont.insight} />}
+            </CardBody>
+          </Card>
+        </div>
+      )}
+
+      <Card>
+        <CardHeader title="Alert queue" subtitle="Raised by the host monitor and mission detection stage" />
+        <div className="flex flex-wrap gap-2 border-b border-ink-700/70 p-3">
+          <Input aria-label="Search alerts" className="w-64" placeholder="Search alerts…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <Select aria-label="Severity" value={sev} onChange={(e) => setSev(e.target.value)}><option value="">All severities</option>{['critical', 'high', 'medium', 'low'].map((s) => <option key={s}>{s}</option>)}</Select>
+          <Select aria-label="Status" value={st} onChange={(e) => setSt(e.target.value)}><option value="">All statuses</option>{['new', 'correlated', 'contained', 'closed'].map((s) => <option key={s}>{s}</option>)}</Select>
+          <Select aria-label="Source" value={src} onChange={(e) => setSrc(e.target.value)}><option value="">All sources</option><option value="siem">SIEM</option><option value="detection_engine">Detection engine</option></Select>
+          <span className="ml-auto self-center text-xs text-ink-400">{rows.length} alerts</span>
+        </div>
+        <DataTable rows={rows} rowKey={(a: any) => a.id} onRowClick={setAlert} columns={[
+          { key: 'ts', header: 'Time', render: (a: any) => <span className="font-mono text-[11px] text-ink-400">{fmtDateTime(a.ts)}</span> },
+          { key: 'title', header: 'Alert', render: (a: any) => <div><div className="text-ink-100">{a.title}</div><div className="font-mono text-[10px] text-ink-500">{a.rule}</div></div> },
+          { key: 'asset_id', header: 'Asset', render: (a: any) => <span className="font-mono text-xs">{a.asset_id ?? '—'}</span> },
+          { key: 'severity', header: 'Severity', render: (a: any) => <SeverityBadge value={a.severity} />, sort: (a: any) => ['critical', 'high', 'medium', 'low'].indexOf(a.severity) },
+          { key: 'confidence', header: 'Conf.', render: (a: any) => <span className="font-mono text-xs">{a.confidence.toFixed(2)}</span> },
+          { key: 'technique', header: 'ATT&CK', render: (a: any) => <span className="text-xs">{a.tactic} · {a.technique}</span> },
+          { key: 'source', header: 'Source', render: (a: any) => <Badge tone={a.source === 'siem' ? 'neutral' : 'accent'}>{a.source}</Badge> },
+          { key: 'status', header: 'Status', render: (a: any) => <StatusBadge value={a.status} /> },
+        ]} />
+      </Card>
+      <AssetDrawer assetId={asset} onClose={() => setAsset(null)} />
+      <Sheet open={!!alert} onOpenChange={(o) => !o && setAlert(null)} title={alert?.title} subtitle={alert ? `${alert.id} · ${alert.rule}` : undefined}>
+        {alert && (
+          <div className="space-y-3">
+            <div className="flex gap-2"><SeverityBadge value={alert.severity} /><StatusBadge value={alert.status} /><Badge>{alert.source}</Badge></div>
+            <JsonView data={alert} maxHeight="max-h-[70vh]" />
+          </div>
+        )}
+      </Sheet>
+    </div>
+  )
+}

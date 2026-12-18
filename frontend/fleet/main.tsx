@@ -1,0 +1,126 @@
+import {useEffect,useRef,useState} from 'react'
+import {createRoot} from 'react-dom/client'
+import {ShieldCheck,Layers,ScanLine,Server,LogOut,RefreshCw,ArrowRight,ArrowDown,Search,ChevronRight,X,Cloud,KeyRound} from 'lucide-react'
+import {World} from './World'
+import './style.css'
+
+type Project={workspace:string;project:string;success:number|null;stale:boolean;assets:number|null;findings:number|null;error:string|null}
+type Item={id:string;hostname?:string;asset_type?:string;criticality?:string;ip?:string;title?:string;gap?:string;asset_id?:string}
+type Page={snapshot:number;items:Item[];next:string|null;stale:boolean}
+const date=(t:number|null)=>t?new Date(t*1000).toLocaleString():'Awaiting scan'
+const fmt=(n:number)=>n.toLocaleString()
+const brand=<strong className="brand"><ShieldCheck size={29}/> Aegis</strong>
+async function read<T,>(path:string,token:string,signal?:AbortSignal):Promise<T>{
+ const r=await fetch(path,{headers:{Authorization:'Bearer '+token},signal,cache:'no-store'})
+ if(!r.ok)throw Error([401,403].includes(r.status)?'Access denied. Check your workspace token.':'Unable to load fleet data. Try again.')
+ return r.json()
+}
+function App(){
+ const [session,set]=useState<{token:string;projects:Project[]}>()
+ const [error,fail]=useState('')
+ const [busy,wait]=useState(false)
+ if(session)return <Dashboard {...session} logout={()=>set(undefined)}/>
+ return <main className="welcome">
+ <aside><div>{brand}<World/><small>GOOGLE CLOUD &nbsp; / &nbsp; COMPUTE ENGINE</small></div></aside>
+ <div className="intro">
+ <section><form onSubmit={async e=>{
+  e.preventDefault()
+  const token=String(new FormData(e.currentTarget).get('token')).trim()
+  wait(true);fail('')
+  try{const projects=await read<Project[]>('/coverage',token)
+   if(!projects.length)throw Error('No projects assigned.')
+   set({token,projects});window.scrollTo(0,0)
+  }catch(err){fail((err as Error).message)}finally{wait(false)}
+ }}>
+ <div className="mobile">{brand}</div>
+ <small><Cloud/> GCP SECURITY CONSOLE</small>
+ <h1>Open your workspace</h1><p>Review asset coverage and security findings across your Google Cloud projects.</p>
+ <label htmlFor="token">Workspace token</label>
+ <div className="field"><KeyRound/><input required name="token" id="token" type="password" autoComplete="current-password" placeholder="Enter access token"/></div>
+ {error&&<p role="alert">{error}</p>}
+ <button disabled={busy} className="primary">{busy?'Connecting…':'Continue'} <ArrowRight/></button>
+ <p className="note">Ask your administrator for a token. Signing out or reloading clears your session.</p>
+ </form><a href="#scope">Monitoring scope <ArrowDown/></a></section>
+ <article id="scope"><small>MONITORING SCOPE</small><h2>What Aegis checks</h2>
+ <h3>Compute inventory</h3><p>Review VMs, networks and subnets in assigned projects. Each scan replaces the last complete snapshot.</p>
+ <h3>Potential exposure</h3><p>Inspect public ingress rule matches and ownership gaps. Confirm effective reachability before responding.</p>
+ <h3>Read-only access</h3><p>The console reports findings without changing your infrastructure.</p>
+ <a href="#token">Back to sign in</a></article>
+ </div></main>
+}
+function Dashboard({token,projects,logout}:{token:string;projects:Project[];logout:()=>void}){
+ const [ps,set]=useState(projects)
+ const [project,choose]=useState('')
+ const [tab,tabTo]=useState('Projects')
+ const [tick,bump]=useState(0)
+ const [error,fail]=useState('')
+ const [loading,spin]=useState(false)
+ const [filter,search]=useState('')
+ useEffect(()=>{
+  const c=new AbortController()
+  spin(true)
+  read<Project[]>('/coverage',token,c.signal).then(rows=>{
+   if(!rows.length||rows[0].workspace!==projects[0].workspace){logout();return}
+   set(rows);fail('')
+  }).catch(e=>{if(!c.signal.aborted){if(e.message.startsWith('Access denied'))logout();else fail('Refresh failed. Displayed data may be stale.')}}).finally(()=>{if(!c.signal.aborted)spin(false)})
+  const timer=setTimeout(()=>bump(n=>n+1),60000)
+  return ()=>{c.abort();clearTimeout(timer)}
+ },[tick,token])
+ const selected=ps.find(p=>p.project===project)
+ const open=(p:Project,t:string)=>{choose(p.project);tabTo(t)}
+ const stale=ps.filter(p=>p.stale).length
+ const total=(key:'assets'|'findings')=>ps.some(p=>p.success)?fmt(ps.reduce((n,p)=>n+(p[key]??0),0)):'—'
+ return <><header>{brand}<span>{ps[0].workspace}</span><button onClick={logout}><LogOut/> Sign out</button></header>
+ <main className="shell"><small><Cloud/> GOOGLE CLOUD</small>
+ <div className="row"><h1>Fleet overview</h1><button disabled={loading} onClick={()=>bump(n=>n+1)}><RefreshCw/> {loading?'Refreshing…':'Refresh'}</button></div>
+ {error&&<p role="alert">{error}</p>}
+ <div className="stats">{[['Projects',fmt(ps.length),Layers],['Assets',total('assets'),Server],['Findings',total('findings'),ScanLine]].map(([title,value,Icon])=><div key={String(title)}><Icon/>{String(title)}<b>{String(value)}</b></div>)}</div>
+ <p className={stale?'warn':'ok'}>{stale?stale+' of '+ps.length+' projects pending or stale. Totals include last complete scans only.':'All project snapshots current'}</p>
+ <nav>{['Projects','Assets','Findings'].map(t=><button key={t} aria-pressed={tab===t} onClick={()=>open(selected??ps[0],t)}>{t}</button>)}</nav>
+ {tab==='Projects'?<>
+ <Filter value={filter} set={search} placeholder="Search projects"/>
+ <div className="table"><table><thead><tr>{['Project','Coverage','Last complete scan','Assets','Findings'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
+ {ps.filter(p=>p.project.includes(filter.toLowerCase())).map(p=><tr key={p.project}>
+ <td><button onClick={()=>open(p,'Assets')}>{p.project}<ChevronRight/></button></td>
+ <td className={p.stale?'warn':'ok'}>{p.error?'Scan failed':!p.success?'Pending':p.stale?'Stale':'Current'}{p.error&&<div>{p.error}</div>}</td><td>{date(p.success)}</td>
+ {(['Assets','Findings'] as const).map(t=><td key={t}><button onClick={()=>open(p,t)}>{p[t==='Assets'?'assets':'findings']??'—'}</button></td>)}</tr>)}
+ </tbody></table>{!ps.some(p=>p.project.includes(filter.toLowerCase()))&&<p>No matching projects.</p>}</div></>:<>
+ <select aria-label="Project" value={project} onChange={e=>choose(e.target.value)}>{ps.map(p=><option key={p.project}>{p.project}</option>)}</select>
+ {selected?.success?<Records key={project+tab+selected.success} token={token} project={project} tab={tab} tick={tick}/>:<p>No complete snapshot available.</p>}</>}
+ </main></>
+}
+function Filter({value,set,placeholder}:{value:string;set:(v:string)=>void;placeholder:string}){
+ return <div className="field"><Search/><input type="search" aria-label={placeholder} maxLength={128} placeholder={placeholder} value={value} onChange={e=>set(e.target.value)}/></div>
+}
+function Records({token,project,tab,tick}:{token:string;project:string;tab:string;tick:number}){
+ const [q,change]=useState('')
+ const [history,move]=useState([''])
+ const [page,show]=useState<Page>()
+ const [error,fail]=useState('')
+ const [item,inspect]=useState<Item>()
+ const dialog=useRef<HTMLDialogElement>(null)
+ const snapshot=useRef<number>(0)
+ useEffect(()=>{
+  const c=new AbortController()
+  const timer=setTimeout(()=>{
+   read<Page>('/projects/'+project+'/'+tab.toLowerCase()+'?'+new URLSearchParams({after:history.at(-1)!,q,limit:'50'}),token,c.signal)
+    .then(data=>{
+     if(history.length>1&&data.snapshot!==snapshot.current){move(['']);show(undefined);return}
+     snapshot.current=data.snapshot;show(data);fail('')
+    }).catch(e=>{if(!c.signal.aborted)fail(e.message)})
+  },240)
+  return ()=>{clearTimeout(timer);c.abort()}
+ },[q,history,token,project,tab,tick])
+ const assets=tab==='Assets'
+ return <><Filter value={q} set={s=>{change(s);move(['']);show(undefined)}} placeholder={'Search '+tab.toLowerCase()}/>
+ {error?<p role="alert">{error}</p>:!page?<p>Loading…</p>:<>
+ <p className={page.stale?'warn':''}>{page.stale?'Stale snapshot':'Snapshot'} · {date(page.snapshot)}</p>
+ <div className="table"><table><thead><tr>{(assets?['Asset','Type','IP address','Criticality']:['Finding','Asset ID']).map(h=><th key={h}>{h}</th>)}</tr></thead>
+ <tbody>{page.items.map(i=><tr key={i.id}><td><button onClick={()=>{inspect(i);dialog.current?.showModal()}}>{assets?i.hostname:i.title??i.gap?.replaceAll('_',' ')}<ChevronRight/></button></td>
+ {assets?<><td>{i.asset_type}</td><td>{i.ip??'—'}</td><td>{i.criticality}</td></>:<td>{i.asset_id}</td>}</tr>)}</tbody></table>
+ {!page.items.length&&<p>No matching {tab.toLowerCase()}.</p>}</div>
+ <footer><button disabled={history.length===1} onClick={()=>{show(undefined);move(history.slice(0,-1))}}>Previous</button> Page {history.length}<button disabled={!page.next} onClick={()=>{show(undefined);move([...history,page.next!])}}>Next</button></footer>
+ </>}
+ <dialog aria-label="Record details" ref={dialog}><div className="row"><h2>Record details</h2><button aria-label="Close" onClick={()=>dialog.current?.close()}><X/></button></div><pre>{JSON.stringify(item,null,2)}</pre></dialog></>
+}
+createRoot(document.getElementById('root')!).render(<App/>)
