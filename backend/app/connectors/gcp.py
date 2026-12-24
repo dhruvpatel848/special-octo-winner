@@ -446,15 +446,17 @@ def posture_findings(norm: dict[str, Any]) -> list[dict[str, Any]]:
         ports = ", ".join(exp.get("ports") or ["all"])
         findings.append({
             "id": "GCP-EXP-" + hashlib.sha256(f"{aid}/{exp['rule']}".encode()).hexdigest()[:32],
-            "cve": "T1190",
+            "cve": "GCP-PUBLIC-INGRESS",
             "title": f"GCP VM '{vm.get('hostname', aid)}' matches public ingress allow rule '{exp['rule']}' ({ports})",
             "asset_id": aid,
             "software": "GCP VPC Firewall",
-            "installed_version": f"0.0.0.0/0 -> {ports}",
-            "fixed_version": f"gcloud compute firewall-rules update {exp['rule']} --source-ranges=<CORP_CIDR>",
-            "cvss": 9.1,
-            "exploitability": 0.92,
-            "known_exploited": True,
+            "installed_version": f"Public source range, allowed ports: {ports}",
+            "fixed_version": None,
+            # The legacy record requires numeric scores. Zero means unscored
+            # here; this rule match supplies no CVE or exploitation evidence.
+            "cvss": 0.0,
+            "exploitability": 0.0,
+            "known_exploited": False,
         })
 
     default_sa_vms = []

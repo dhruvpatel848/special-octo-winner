@@ -50,7 +50,7 @@ def _index_html(hostname: str) -> str:
   <section><h2>Shift handover</h2><p>Change freeze in effect until 18:00. Escalations go to the on-call engineer.</p></section>
   <section><h2>Service catalogue</h2><ul><li>Payroll export</li><li>Badge access sync</li><li>Nightly reporting</li></ul></section>
   <section><h2>Sign in</h2><form method="post" action="/login"><input name="user" placeholder="user"><input name="password" type="password" placeholder="password"><button>Sign in</button></form></section>
-</main><footer>Protected by Aegis autonomous defense</footer></body></html>
+</main><footer>Protected by Emberwatch autonomous defense</footer></body></html>
 """
 
 
@@ -124,12 +124,15 @@ def verify_baseline() -> dict[str, Any]:
 
 
 def fim_diff() -> dict[str, Any]:
-    m = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))["files"]
+    try:
+        m = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))["files"]
+    except FileNotFoundError:
+        return {"available": False, "clean": None, "modified": [], "added": [], "deleted": [], "hashes": {}}
     current = {p.relative_to(WWW).as_posix(): sha256_file(p) for p in WWW.rglob("*") if p.is_file()} if WWW.exists() else {}
     modified = sorted(f for f in m if f in current and current[f] != m[f])
     deleted = sorted(f for f in m if f not in current)
     added = sorted(f for f in current if f not in m)
-    return {"clean": not (modified or deleted or added), "modified": modified, "added": added, "deleted": deleted,
+    return {"available": True, "clean": not (modified or deleted or added), "modified": modified, "added": added, "deleted": deleted,
             "hashes": {f: current.get(f) for f in modified + added}}
 
 

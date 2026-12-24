@@ -8,7 +8,7 @@ import { ExecBadge, JsonView, StatusBadge, VerdictBadge } from '@/components/dom
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
-import { MissionControls } from '@/components/layout/Shell'
+import { MissionControls } from '@/components/mission/Controls'
 import { downloadReport, openReportTab } from '@/lib/api'
 import { useLive } from '@/lib/live'
 import { useIsLive, useMission, useStages } from '@/lib/mission'
@@ -79,11 +79,11 @@ export default function MissionControl() {
 
   if (!mission) {
     return (
-      <Card className="mx-auto mt-10 max-w-2xl">
+      <Card className="mx-auto mt-10 max-w-2xl" data-testid="mission-lab">
         <CardBody className="py-10 text-center">
           <Workflow className="mx-auto size-10 text-accent" />
           <h2 className="mt-3 text-lg font-semibold">Mission Control · Live agentic workflow</h2>
-          <p className="mx-auto mt-1 max-w-md text-sm text-ink-400">{live ? 'No mission yet. Launch the attack lab on the dashboard and the host monitor will start a mission by itself, or start a defense sweep of this machine now.' : 'Launch a demonstration mission against the local sandbox.'}</p>
+          <p className="mx-auto mt-1 max-w-md text-sm text-ink-400">{live ? 'The host monitor observes this machine. The legacy host write setting controls whether a local sweep can execute.' : 'Launch a demonstration mission against the local sandbox.'}</p>
           <div className="mt-5 flex justify-center"><MissionControls /></div>
         </CardBody>
       </Card>
@@ -96,6 +96,7 @@ export default function MissionControl() {
 
   return (
     <div className="space-y-4" data-testid="mission-control">
+      <Card className="px-4 py-3"><MissionControls /></Card>
       {/* header strip */}
       <div className="grid gap-4 xl:grid-cols-[1fr_auto]">
         <Card>
@@ -339,11 +340,11 @@ function LiveSummary({ stage, d }: { stage: string; d: any; state?: any }): Reac
           {d.name ? (
             <>
               <div>Synthesized <span className="font-mono text-violet">{d.name} v{d.version}</span></div>
-              <div>Sandbox tests: <span className="font-mono text-ok">{d.fixtures}/{d.fixtures} PASS</span> · replayed {d.parsed}/{d.replayed} frames</div>
+              <div>Sandbox tests: <span className="font-mono text-ok">{d.fixtures ?? "Unknown"} fixtures</span> · replayed {d.parsed}/{d.replayed} frames</div>
               <div>Telemetry parse coverage: <span className="font-mono text-ok">{d.coverage_before}% → {d.coverage_after}%</span></div>
             </>
           ) : (
-            <div>No open capability gaps · parse coverage {d.telemetry_parse_coverage ?? 100}%</div>
+            <div>No open capability gaps · parse coverage {d.telemetry_parse_coverage == null ? 'Unavailable' : d.telemetry_parse_coverage+'%'}</div>
           )}
         </div>
       )

@@ -29,6 +29,11 @@ from .sandbox import sandbox
 from .scenarios import SCENARIOS, inject
 
 
+def _require_live_writes(scenario: str) -> None:
+    if scenario.startswith("live") and (settings.data_source != "live" or not settings.legacy_host_writes):
+        raise ValueError("Legacy host writes are disabled")
+
+
 class MissionState(TypedDict, total=False):
     mission_id: str
     scenario: str
@@ -378,7 +383,10 @@ class MissionManager:
             return {"mission_id": mission_id, "scenario": scenario, "speed": speed, "injection": notes}
 
     def _start_live(self, scenario: str, speed: float | None, trigger: dict[str, Any] | None) -> dict[str, Any]:
+        _require_live_writes(scenario)
         from .host.live_workflow import SCENARIO
+        if scenario not in SCENARIO:
+            raise ValueError(f"unknown scenario {scenario}")
         with self.lock:
             act = self.active()
             if act:
@@ -402,6 +410,7 @@ class MissionManager:
             return {"mission_id": mission_id, "scenario": scenario, "speed": speed, "injection": notes}
 
     def _launch(self, rt: MissionRuntime, inp: Any) -> None:
+        _require_live_writes(rt.scenario)
         t = threading.Thread(target=self._drive, args=(rt, inp), name=f"mission-{rt.mission_id}", daemon=True)
         rt.thread = t
         t.start()
@@ -419,7 +428,8 @@ class MissionManager:
                 self._set(rt.mission_id, status="awaiting_approval")
                 bus.audit("Workflow paused at human approval gate (LangGraph interrupt, checkpoint persisted)", kind="approval",
                           mission_id=rt.mission_id, data={"pending": pending, "next": list(snap.next)})
-                self._maybe_autopilot(rt.mission_id)
+                if not rt.scenario.startswith("live"):
+                    self._maybe_autopilot(rt.mission_id)
                 return
             outcome = snap.values.get("outcome", "completed")
             status = {"completed": "completed", "completed_with_warnings": "completed", "blocked": "blocked"}.get(outcome, "completed")
@@ -459,8 +469,13 @@ class MissionManager:
                 a = s.get(Approval, approval_id)
                 if a is None:
                     raise KeyError(approval_id)
+                if a.kind == "asset_fix":
+                    raise ValueError("Use the independent fix review workflow")
                 if a.status != "pending":
                     raise ValueError(f"approval already {a.status}")
+                mission = s.get(Mission, a.mission_id)
+                if mission is not None:
+                    _require_live_writes(mission.scenario)
                 a.status, a.decided_by, a.decided_at, a.comment = status, actor, utcnow(), comment
                 out = a.to_dict()
                 mission_id = a.mission_id
@@ -496,6 +511,8 @@ class MissionManager:
     def resume(self, mission_id: str) -> None:
         with session_scope() as s:
             m = s.get(Mission, mission_id)
+            if m is not None:
+                _require_live_writes(m.scenario)
             status = m.status if m else None
         rt = RUNTIMES.get(mission_id)
         if status == "interrupted" or (status == "paused" and rt is None):

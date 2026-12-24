@@ -1,3 +1,4 @@
+import { usePermissions } from '@/lib/session'
 import { Boxes, Cloud, Radio, RefreshCw, Search, ShieldAlert, ShieldCheck } from 'lucide-react'
 import * as React from 'react'
 import { AssetDrawer } from '@/components/AssetDrawer'
@@ -255,6 +256,7 @@ type GcpStatus = {
 }
 
 function GcpDiscovery() {
+  const {operate}=usePermissions()
   const { data, reload } = useApi<GcpStatus>('/api/discovery/gcp', ['asset', 'reset'], 500)
   const [busy, setBusy] = React.useState(false)
   const [res, setRes] = React.useState<any>(null)
@@ -270,7 +272,7 @@ function GcpDiscovery() {
         subtitle={data.configured
           ? `${data.auth_mode === 'gcloud' ? 'gcloud login' : 'Service account'} ${data.principal ?? data.service_account ?? '?'} · projects ${data.projects.join(', ') || '—'} · read-only`
           : 'Run `gcloud auth login` or set GOOGLE_APPLICATION_CREDENTIALS to enable read-only GCP asset discovery'}
-        actions={data.enabled && <Button size="sm" variant="outline" disabled={busy} onClick={sync} data-testid="gcp-sync"><RefreshCw className={busy ? 'animate-spin' : ''} />{busy ? 'Syncing…' : 'Sync GCP'}</Button>} />
+        actions={operate && data.enabled && <Button size="sm" variant="outline" disabled={busy} onClick={sync} data-testid="gcp-sync"><RefreshCw className={busy ? 'animate-spin' : ''} />{busy ? 'Syncing…' : 'Sync GCP'}</Button>} />
       {summary && (
         <CardBody className="space-y-2 text-sm">
           <div className="flex flex-wrap items-center gap-2">

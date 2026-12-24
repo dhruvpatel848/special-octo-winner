@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test'
 
 // E2E against the real stack (FastAPI + local sandbox + Vite). Reuses already-running
 // servers; otherwise starts them. Missions are stateful, so tests run serially.
-const py = process.platform === 'win32' ? '.venv/Scripts/python' : '.venv/bin/python'
+const py = process.env.PLAYWRIGHT_BACKEND_PYTHON ?? (process.platform === 'win32' ? '.venv/Scripts/python' : '.venv/bin/python')
 
 export default defineConfig({
   testDir: './e2e',
@@ -21,9 +21,10 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1600, height: 1000 } } }],
   webServer: [
     {
-      command: `${py} -m uvicorn app.main:app --host 127.0.0.1 --port 8000`,
+      command: `"${py}" -m uvicorn app.main:app --host 127.0.0.1 --port 8000`,
       cwd: '../backend',
       url: 'http://127.0.0.1:8000/api/health',
+      env: { DATA_SOURCE: 'synthetic', GCP_DISCOVERY: '0', LLM_MODE: 'offline' },
       reuseExistingServer: true,
       timeout: 120_000,
     },

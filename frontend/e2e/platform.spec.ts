@@ -14,10 +14,9 @@ async function currentMission(page: Page) {
   return (await res.json()) as { id: string; status: string } | null
 }
 
-/** Start a scenario from the top-bar controls, approve every gate if asked, wait for a terminal state. */
+/** Start a scenario in the mission lab and wait for a terminal state. */
 async function runMission(page: Page, scenario: string, decision: 'approve' | 'reject' = 'approve') {
-  await page.goto('/')
-  await page.getByTestId('dashboard').waitFor()
+  await page.goto('/mission')
   await page.selectOption('select[aria-label=Scenario]', scenario)
   await page.selectOption('[data-testid=speed]', '8')
   const prevId = (await currentMission(page))?.id
@@ -45,10 +44,11 @@ async function runMission(page: Page, scenario: string, decision: 'approve' | 'r
 
 test.describe.configure({ mode: 'serial' })
 
-test('all 12 screens render without console errors', async ({ page }) => {
+test('all workspaces render without console errors', async ({ page }) => {
   const errors = trackErrors(page)
   const screens: [string, RegExp][] = [
-    ['/', /Executive Security Dashboard/],
+    ['/', /Defence command/i],
+    ['/diagnostics', /Security diagnostics/],
     ['/mission', /Live agentic workflow/],
     ['/assets', /Asset/],
     ['/graph', /Dependency/],
@@ -69,7 +69,45 @@ test('all 12 screens render without console errors', async ({ page }) => {
   await page.goto('/assets')
   await expect(page.getByTestId('gcp-discovery')).toBeVisible() // read-only GCP discovery panel
   await page.goto('/graph')
+  await expect(page.getByRole('heading', {name:'Direct connections'})).toBeVisible()
+  await page.locator('.network-hub button').click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer.getByText('Recommended actions',{exact:true})).toBeVisible()
+  await drawer.getByRole('tab',{name:/Vulnerabilities/}).click()
+  await expect(drawer.getByText('Vulnerabilities and exposure')).toBeVisible()
+  await drawer.getByRole('tab',{name:/Connections/}).click()
+  await drawer.locator('.asset-connection:enabled').first().click()
+  await drawer.getByText('Back to previous asset').click()
+  await expect(drawer.getByLabel('Search connections')).toBeVisible()
+  await drawer.getByRole('tab',{name:/Attack paths/}).click()
+  await expect(drawer.getByRole('heading',{name:'Predicted attack paths'})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.locator('.network-group').first().click()
+  await expect(page.getByRole('button',{name:'Show all',exact:true})).toBeVisible()
+  await page.locator('.network-member [aria-label^="Focus "]').first().click()
+  await page.getByRole('button',{name:'Reset view'}).click()
+  await page.getByRole('tab',{name:'Full graph'}).click()
+  await page.locator('.flow-row summary').first().click()
+  await expect(page.locator('.flow-pairs button').first()).toBeVisible()
+  await page.getByLabel('Search relationships').fill('no-matches-for-this-search')
+  await expect(page.getByText(/No matching assets/)).toBeVisible()
+  await page.getByLabel('Search relationships').clear()
+  await page.getByRole('button',{name:'Node canvas'}).click()
   await expect(page.getByTestId('enterprise-graph').locator('canvas').first()).toBeVisible()
+  await page.getByRole('tab',{name:/Attack paths/}).click()
+  await expect(page.getByRole('heading',{name:'Predicted attack paths'})).toBeVisible()
+  const routes=page.locator('.route-menu button')
+  if (await routes.count()) {
+    await routes.last().click()
+    await expect(routes.last()).toHaveAttribute('aria-pressed','true')
+    await page.locator('.route-hop summary').first().click()
+    await expect(page.locator('.route-hop p').first()).toBeVisible()
+    await page.locator('.route-step').last().click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+    await page.keyboard.press('Escape')
+  } else {
+    await expect(page.getByText('No predicted paths reported.')).toBeVisible()
+  }
   expect(errors).toEqual([])
 })
 
@@ -101,6 +139,12 @@ test('success scenario completes end to end with independent PASS', async ({ pag
   expect(report.ok()).toBeTruthy()
   const r = await report.json()
   expect(r.assurance.overall).toBe('PASS')
+
+  await page.goto('/')
+  const evidenceLink = page.getByRole('list').filter({ has: page.locator('a[href^="/evidence?id="]') }).locator('a').first()
+  const evidenceTitle = await evidenceLink.innerText()
+  await evidenceLink.click()
+  await expect(page.getByRole('dialog')).toContainText(evidenceTitle)
   expect(errors).toEqual([])
 })
 
@@ -128,7 +172,7 @@ test('recovery failure stops before restart', async ({ page }) => {
 })
 
 test('pause and resume a running mission', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/mission')
   await page.selectOption('select[aria-label=Scenario]', 'success')
   await page.selectOption('[data-testid=speed]', '1')
   await page.getByTestId('start-demo').click()

@@ -1,0 +1,10 @@
+**
+!backend/
+!backend/app/
+!backend/app/**/*.py
+!backend/requirements.txt
+!scripts/
+!scripts/storage.py
+!sandbox/
+!sandbox/services/
+!sandbox/services/svc.py

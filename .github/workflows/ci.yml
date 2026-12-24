@@ -1,0 +1,157 @@
+name: Product validation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  DATA_SOURCE: synthetic
+  GCP_DISCOVERY: "0"
+  ENABLE_LEGACY_HOST_WRITES: "0"
+  LLM_MODE: offline
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: aegis
+          POSTGRES_PASSWORD: aegis-ci-only
+          POSTGRES_DB: aegis_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U aegis -d aegis_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r backend/requirements.txt
+      - name: Validate installation and encrypted recovery
+        run: |
+          python scripts/test_deployment.py
+          python scripts/deploy.py init
+          export EMBER_ADMIN_EMAIL=ci-admin@example.org
+          python scripts/deploy.py check
+          docker compose --profile maintenance config --quiet
+      - run: |
+          python -c 'import os, psycopg; connection=psycopg.connect(os.environ["DEFENCE_TEST_POSTGRES_DSN"], autocommit=True); connection.execute("CREATE DATABASE aegis_io_test"); connection.close()'
+          python -m pytest backend/tests -q
+        env:
+          DEFENCE_TEST_POSTGRES_DSN: postgresql://aegis:aegis-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/aegis_test
+          GCP_PILOT_IO_TEST_POSTGRES_DSN: postgresql://aegis:aegis-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/aegis_io_test
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r ../backend/requirements.txt
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:fleet
+      - run: npx playwright install --with-deps chromium
+      - run: TEST_PYTHON=python node scripts/check-fix-review.mjs
+      - run: node fleet/check.mjs
+      - name: Test existing synthetic workflows
+        env:
+          PLAYWRIGHT_BACKEND_PYTHON: python
+          CYBER_DATA_DIR: ${{ runner.temp }}/legacy-data
+          SANDBOX_RUNTIME: ${{ runner.temp }}/legacy-runtime
+        run: npx playwright test
+      - name: Test approval, verification, and emergency stop in both sandbox profiles
+        env:
+          DEFENCE_E2E_PYTHON: python
+        run: |
+          export DEFENCE_REQUESTER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export DEFENCE_APPROVER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export DEFENCE_OPERATOR_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          for profile in exposure recovery; do
+            DEFENCE_DIR="$RUNNER_TEMP/defence-$profile" DEFENCE_SANDBOX_PROFILE="$profile" \
+              npx playwright test --config playwright.defence.config.ts
+          done
+      - name: Verify the command view observes both preauthorized sandbox workflows
+        env:
+          PLAYWRIGHT_BACKEND_PYTHON: python
+          DEFENCE_SANDBOX: "1"
+          COMMAND_AUTOMATION_E2E: "1"
+          DEFENCE_PREAUTHORIZED_ACTIONS: close_public_access,recover_private_service
+        run: |
+          export DEFENCE_REQUESTER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export DEFENCE_APPROVER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export DEFENCE_OPERATOR_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export DEFENCE_VIEWER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          for profile in exposure recovery; do
+            CYBER_DATA_DIR="$RUNNER_TEMP/command-$profile/data" SANDBOX_RUNTIME="$RUNNER_TEMP/command-$profile/runtime" \
+              DEFENCE_DIR="$RUNNER_TEMP/command-$profile/defence" DEFENCE_SANDBOX_PROFILE="$profile" \
+              npx playwright test e2e/command.spec.ts --grep policy-authorized
+          done
+
+  compose-smoke:
+    env:
+      EMBER_ADMIN_EMAIL: ci-admin@example.org
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Exercise the production profile through nginx
+        run: |
+          python3 -m pip install PyOTP==2.12.5
+          python3 scripts/deploy.py init
+          python3 scripts/deploy.py up
+          curl -fsS http://127.0.0.1:8080/healthz
+          curl -fsS http://127.0.0.1:8080/ | grep -q 'id="root"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/command)" = 401
+          python3 - <<'PY'
+          import http.cookiejar, json, pathlib, urllib.request
+          env = dict(line.split("=",1) for line in pathlib.Path(".env").read_text().splitlines() if line.startswith("AEGIS_"))
+          origin = env["AEGIS_ORIGIN"]
+          session = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          import os, pyotp, secrets
+          def auth(path, **values):
+              body = json.dumps(dict(email=os.environ["EMBER_ADMIN_EMAIL"], **values)).encode()
+              req = urllib.request.Request(origin+"/api/auth/"+path, body, {"Content-Type":"application/json","Origin":origin})
+              return json.load(session.open(req))
+          pair = auth("enroll", password=secrets.token_urlsafe(), code=env["AEGIS_ADMIN_TOKEN"])
+          assert auth("confirm", ticket=pair["ticket"], code=pyotp.TOTP(pair["secret"]).now())["authenticated"]
+          assert json.load(session.open(origin+"/api/command"))["scope"]["mode"] == "live"
+          PY
+          docker compose stop
+          python3 scripts/deploy.py backup "$RUNNER_TEMP/smoke.aegis"
+          export COMPOSE_PROJECT_NAME=aegis-recovery
+          docker compose build backend
+          python3 scripts/deploy.py restore "$RUNNER_TEMP/smoke.aegis"
+          python3 scripts/deploy.py up
+          curl -fsS http://127.0.0.1:8080/healthz

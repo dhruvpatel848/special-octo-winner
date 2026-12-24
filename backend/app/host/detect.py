@@ -14,6 +14,7 @@ from typing import Any
 
 import psutil
 
+from ..config import settings
 from ..db import get_setting
 from . import probe, workload
 
@@ -82,8 +83,11 @@ def collect() -> dict[str, Any]:
     procs = probe.process_table()
     socks = probe.sockets()
     observe_network(socks)
-    return {"ts": time.time(), "procs": procs, "socks": socks, "listeners": probe.listeners(socks, procs),
-            "autoruns": probe.autoruns(), "fim": workload.fim_diff(), "auth": parse_access_log(), "health": workload.health()}
+    snapshot = {"ts": time.time(), "procs": procs, "socks": socks, "listeners": probe.listeners(socks, procs),
+                "autoruns": probe.autoruns()}
+    if settings.legacy_host_writes:
+        snapshot.update(fim=workload.fim_diff(), auth=parse_access_log(), health=workload.health())
+    return snapshot
 
 
 # ----------------------------------------------------------------------------- rules
@@ -164,6 +168,8 @@ def evaluate(snap: dict[str, Any]) -> list[dict[str, Any]]:
                                "files": [x for x in probe.cmdline_paths(targets) if probe.in_user_writable(x)]},
                                {"location": ar["location"], "command": ar["command"][:400], "hive": ar["hive"]}, "registry"))
 
+    if "fim" not in snap:
+        return findings
     # HD-005 / HD-006: file integrity of the protected web root
     fim = snap["fim"]
     if fim["modified"] or fim["deleted"]:

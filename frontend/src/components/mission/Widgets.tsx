@@ -1,3 +1,5 @@
+import { Impact, type Plan } from '../FixReview'
+import { usePermissions, useSession } from '@/lib/session'
 import { AnimatePresence, motion } from 'framer-motion'
 import { CheckCircle2, Clock, Gavel, Lightbulb, ShieldQuestion, Sparkles, Wrench, XCircle } from 'lucide-react'
 import * as React from 'react'
@@ -48,11 +50,15 @@ export function ApprovalCard({ a, compact }: { a: Approval; compact?: boolean })
   const [busy, setBusy] = React.useState(false)
   const [comment, setComment] = React.useState('')
   const [err, setErr] = React.useState<string | null>(null)
+  const {approve}=usePermissions()
+  const {principal}=useSession()
+  const review=a.kind==='asset_fix'
+  const own=review && a.payload.requested_by===principal
   const decide = async (decision: 'approved' | 'rejected') => {
     setBusy(true)
     setErr(null)
     try {
-      await api(`/api/approvals/${a.id}`, { method: 'POST', json: { decision, actor: 'soc-lead (demo)', comment: comment || undefined } })
+      await api(`/api/approvals/${a.id}`, { method: 'POST', json: { decision, comment: comment || undefined } })
     } catch (e) {
       setErr((e as Error).message)
     } finally {
@@ -62,7 +68,7 @@ export function ApprovalCard({ a, compact }: { a: Approval; compact?: boolean })
   return (
     <motion.div layout initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}
       className="rounded-xl border border-warn/40 bg-gradient-to-r from-warn/[0.08] to-transparent p-4" data-testid="approval-card">
-      <div className="flex flex-wrap items-start gap-3 md:flex-nowrap">
+      <div className={cn("flex flex-wrap items-start gap-3",review?"flex-col":"md:flex-nowrap")}>
         <div className="rounded-lg bg-warn/15 p-2 text-warn"><Gavel className="size-4" /></div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -71,17 +77,24 @@ export function ApprovalCard({ a, compact }: { a: Approval; compact?: boolean })
             {a.policy_id && <Badge tone="neutral">{a.policy_id}</Badge>}
             <CritBadge value={a.risk} />
           </div>
-          <p className="mt-1 text-[13px] text-ink-300">{a.description}</p>
+          {(!review || compact) && <p className="mt-1 text-[13px] text-ink-300">{a.description}</p>}
+          {review && <div className="my-3 space-y-2 text-sm [overflow-wrap:anywhere]">
+            <p>{a.id} · Requested by {a.payload.requested_by}</p>
+            {a.payload.note && <p>Requester note · {a.payload.note}</p>}
+            {!compact && <Impact plan={a.payload as Plan}/>}
+            {own && a.status==='pending' && <p className="text-warn">Another reviewer must decide your request.</p>}
+            {a.comment && <p>Decision note · {a.comment}</p>}
+          </div>}
           {!compact && a.payload?.action && (
             <p className="mt-1 text-xs text-ink-400">Proposed: <span className="font-mono">{a.payload.action.type}</span> on <span className="font-mono">{a.payload.action.asset_id}</span> · execution {a.payload.action.execution}</p>
           )}
         </div>
         {a.status === 'pending' ? (
           <div className="flex w-full flex-col gap-2 sm:w-auto">
-            {!compact && <Input placeholder="Decision comment (optional)" value={comment} onChange={(e) => setComment(e.target.value)} className="sm:w-64" />}
+            {!compact && <Input maxLength={review?1000:undefined} placeholder="Decision comment (optional)" value={comment} onChange={(e) => setComment(e.target.value)} className="sm:w-64" />}
             <div className="flex gap-2">
-              <Button variant="success" disabled={busy} onClick={() => decide('approved')} data-testid="approve"><CheckCircle2 />Approve</Button>
-              <Button variant="danger" disabled={busy} onClick={() => decide('rejected')} data-testid="reject"><XCircle />Reject</Button>
+              <Button variant="success" disabled={!approve || own || busy} onClick={() => decide('approved')} data-testid="approve"><CheckCircle2 />Approve</Button>
+              <Button variant="danger" disabled={!approve || own || busy} onClick={() => decide('rejected')} data-testid="reject"><XCircle />Reject</Button>
             </div>
             {err && <span className="text-xs text-crit">{err}</span>}
           </div>

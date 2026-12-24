@@ -1,12 +1,14 @@
 import * as React from 'react'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { SessionGate, useSession } from '@/lib/session'
 import { Shell } from '@/components/layout/Shell'
 import { Spinner } from '@/components/ui/misc'
 import { connectLive } from '@/lib/live'
 import { MissionProvider } from '@/lib/mission'
-import Dashboard from '@/pages/Dashboard'
 import MissionControl from '@/pages/MissionControl'
 
+const Command = React.lazy(() => import('@/pages/Command'))
+const Dashboard = React.lazy(() => import('@/pages/Dashboard'))
 const Assets = React.lazy(() => import('@/pages/Assets'))
 const Graph = React.lazy(() => import('@/pages/Graph'))
 const Threats = React.lazy(() => import('@/pages/Threats'))
@@ -18,6 +20,7 @@ const Agents = React.lazy(() => import('@/pages/Agents'))
 const Approvals = React.lazy(() => import('@/pages/Approvals'))
 const Evidence = React.lazy(() => import('@/pages/Evidence'))
 const Settings = React.lazy(() => import('@/pages/Settings'))
+const Defence = React.lazy(() => import('@/pages/Defence'))
 
 class Boundary extends React.Component<{ children: React.ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null }
@@ -38,32 +41,42 @@ class Boundary extends React.Component<{ children: React.ReactNode }, { error: E
 }
 
 export default function App() {
+  return <SessionGate><BrowserRouter><Workspace /></BrowserRouter></SessionGate>
+}
+
+function Workspace() {
+  const location = useLocation()
+  const { production } = useSession()
   React.useEffect(() => connectLive(), [])
   return (
-    <BrowserRouter>
+    <>
       <MissionProvider>
         <Shell>
-          <Boundary>
+          <Boundary key={location.pathname}>
             <React.Suspense fallback={<div className="grid h-64 place-items-center"><Spinner /></div>}>
               <Routes>
-                <Route path="/" element={<Dashboard />} />
-                <Route path="/mission" element={<MissionControl />} />
+                <Route path="/reports" element={<Command />} />
+                <Route path="/" element={<Command />} />
+                <Route path="/diagnostics" element={<Dashboard />} />
+                {!production && <Route path="/defence" element={<Defence />} />}
+                {!production && <Route path="/mission" element={<MissionControl />} />}
                 <Route path="/assets" element={<Assets />} />
                 <Route path="/graph" element={<Graph />} />
                 <Route path="/threats" element={<Threats />} />
                 <Route path="/vulnerabilities" element={<Vulnerabilities />} />
-                <Route path="/recovery" element={<Recovery />} />
-                <Route path="/restart" element={<Restart />} />
+                {!production && <Route path="/recovery" element={<Recovery />} />}
+                {!production && <Route path="/restart" element={<Restart />} />}
                 <Route path="/assurance" element={<Assurance />} />
                 <Route path="/agents" element={<Agents />} />
                 <Route path="/approvals" element={<Approvals />} />
                 <Route path="/evidence" element={<Evidence />} />
                 <Route path="/settings" element={<Settings />} />
+                <Route path="*" element={<Navigate replace to="/" />} />
               </Routes>
             </React.Suspense>
           </Boundary>
         </Shell>
       </MissionProvider>
-    </BrowserRouter>
+    </>
   )
 }

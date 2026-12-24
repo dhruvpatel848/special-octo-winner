@@ -1,3 +1,4 @@
+import { usePermissions } from '@/lib/session'
 import { Bot, Cpu, FlaskConical, GitBranch, Loader2, ShieldCheck, ShieldX, Sparkles, TrendingUp } from 'lucide-react'
 import * as React from 'react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -13,9 +14,10 @@ import { useLive } from '@/lib/live'
 import { useMission } from '@/lib/mission'
 import { cn, fmtDateTime } from '@/lib/utils'
 
-const TT = { contentStyle: { background: '#121624', border: '1px solid #28304a', borderRadius: 8, fontSize: 12 }, itemStyle: { color: '#eef2fb' }, cursor: { fill: 'rgba(139,92,246,0.08)' } }
+const TT = { contentStyle: { background: '#171717', border: '1px solid #333333', borderRadius: 8, fontSize: 12 }, itemStyle: { color: '#eef2fb' }, cursor: { fill: 'rgba(139,92,246,0.08)' } }
 
 export default function Agents() {
+  const {production}=usePermissions()
   const { data: agents, reload } = useApi<any[]>('/api/agents', ['registry', 'reset', 'factory'], 300)
   const { data: adaptive, reload: reloadAdaptive } = useApi<any>('/api/adaptive', ['registry', 'settings', 'reset', 'mission'], 400)
   const { mission } = useMission()
@@ -44,21 +46,21 @@ export default function Agents() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Self-Adaptive Agents & Recursive Agent Factory"
-        subtitle="10 specialist agents + autonomous code synthesis, AST static security validation, PEP 578 sandbox testing & live telemetry replay"
+        title="Agent capabilities"
+        subtitle="Registered capabilities and observed telemetry coverage"
         icon={<Bot />}
         actions={
           <>
             <Badge tone="accent">{core.length} core</Badge>
             <Badge tone="violet">{generated.length} generated versions</Badge>
-            <Button size="sm" disabled={!!synthBusy} onClick={() => runSynthesize('gcp_vpc_flow')}>
+            {!production && <><Button size="sm" disabled={!!synthBusy} onClick={() => runSynthesize('gcp_vpc_flow')}>
               {synthBusy === 'gcp_vpc_flow' ? <Loader2 className="animate-spin" /> : <Sparkles />}
               Synthesize GCP Flow Guard
             </Button>
             <Button size="sm" variant="outline" disabled={!!synthBusy} onClick={() => runSynthesize('cloud_shadow_sprawl')}>
               {synthBusy === 'cloud_shadow_sprawl' ? <Loader2 className="animate-spin" /> : <Sparkles />}
               Synthesize Shadow CI Auditor
-            </Button>
+            </Button></>}
           </>
         }
       />
@@ -83,9 +85,9 @@ export default function Agents() {
         </Card>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-[340px_minmax(0,1fr)]">
+      <div className={production&&!selected?"grid":"grid gap-4 xl:grid-cols-[340px_minmax(0,1fr)]"}>
         <div className="space-y-4">
-          <Card>
+          {(!production || selected) && <Card>
             <CardHeader title="Generated specialist versions" icon={<GitBranch />} />
             <CardBody className="space-y-1.5">
               {generated.map((g) => (
@@ -97,7 +99,7 @@ export default function Agents() {
               ))}
               {!generated.length && <Empty title="No generated agents yet" hint="After a mission, the platform turns confirmed indicators into a new detector version." icon={<Sparkles />} />}
             </CardBody>
-          </Card>
+          </Card>}
           <Card>
             <CardHeader title="Core capabilities" icon={<Cpu />} />
             <DataTable rows={core} rowKey={(a: any) => a.id} dense columns={[
@@ -107,7 +109,7 @@ export default function Agents() {
           </Card>
         </div>
 
-        {selected ? <AgentDetail agent={selected} factory={f && f.registry_id === selected.id ? f : null} /> : (
+        {selected ? <AgentDetail agent={selected} factory={f && f.registry_id === selected.id ? f : null} /> : !production && (
           <Card><CardBody><Empty title="Select a generated agent" /></CardBody></Card>
         )}
       </div>
@@ -206,8 +208,8 @@ function AgentDetail({ agent, factory }: { agent: any; factory: any }) {
                 <div>
                   <div className="mb-2 flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-ink-400"><TrendingUp className="size-3.5" />Discovery coverage before vs after replay</div>
                   <ResponsiveContainer width="100%" height={220}>
-                    <BarChart data={covData}><XAxis dataKey="name" tick={{ fill: '#8796b5', fontSize: 11 }} axisLine={false} tickLine={false} /><YAxis domain={[0, 100]} tick={{ fill: '#5b6d92', fontSize: 10 }} axisLine={false} tickLine={false} /><Tooltip {...TT} />
-                      <Bar dataKey="before" fill="#33456b" radius={[4, 4, 0, 0]} /><Bar dataKey="after" fill="#22d3ee" radius={[4, 4, 0, 0]} /></BarChart>
+                    <BarChart data={covData}><XAxis dataKey="name" tick={{ fill: '#aaa6a6', fontSize: 11 }} axisLine={false} tickLine={false} /><YAxis domain={[0, 100]} tick={{ fill: '#aaa6a6', fontSize: 10 }} axisLine={false} tickLine={false} /><Tooltip {...TT} />
+                      <Bar dataKey="before" fill="#8d5cfc" radius={[4, 4, 0, 0]} /><Bar dataKey="after" fill="#fe4a23" radius={[4, 4, 0, 0]} /></BarChart>
                   </ResponsiveContainer>
                 </div>
                 <div>

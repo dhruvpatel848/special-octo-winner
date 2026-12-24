@@ -7,6 +7,7 @@ import threading
 import time
 from typing import Any
 
+from ..config import settings
 from ..db import Alert, get_setting, session_scope, utcnow
 from ..events import bus
 from . import detect, probe, sync, workload
@@ -25,7 +26,9 @@ _lock = threading.Lock()
 def status() -> dict[str, Any]:
     with _lock:
         return {"running": _state["running"], "last_tick": _state["last_tick"], "ticks": _state["ticks"],
-                "findings": _state["findings"], "first_seen": _state["first_seen"], "auto_response": bool(get_setting("auto_response")),
+                "findings": _state["findings"], "first_seen": _state["first_seen"],
+                "auto_response": settings.legacy_host_writes and bool(get_setting("auto_response")),
+                "legacy_host_writes": settings.legacy_host_writes,
                 "triggered": _state["triggered"][-10:], "pending_since": _state["pending_since"]}
 
 
@@ -56,6 +59,8 @@ def _record_changes(snap: dict[str, Any]) -> None:
         for loc in _prev["autoruns"] - set(ars):
             sync.telemetry("autoruns", "autorun_removed", {"location": loc}, asset_id=host)
     _prev["autoruns"] = set(ars)
+    if "fim" not in snap:
+        return
     fim_sig = (tuple(snap["fim"]["modified"]), tuple(snap["fim"]["added"]), tuple(snap["fim"]["deleted"]))
     if _prev["fim"] is not None and fim_sig != _prev["fim"]:
         sync.telemetry("fim", "web_root_changed", snap["fim"], asset_id=workload.ASSET_ID, severity="critical" if not snap["fim"]["clean"] else "info")
@@ -84,7 +89,7 @@ def _record_changes(snap: dict[str, Any]) -> None:
 
 def _sync_alerts(findings: list[dict[str, Any]], active_mission: bool) -> None:
     import hashlib
-    keys = {f["key"] for f in findings}
+    active_ids = {"ALR-" + hashlib.sha1(f["key"].encode()).hexdigest()[:8].upper() for f in findings}
     with session_scope() as s:
         for f in findings:
             aid = "ALR-" + hashlib.sha1(f["key"].encode()).hexdigest()[:8].upper()
@@ -94,16 +99,16 @@ def _sync_alerts(findings: list[dict[str, Any]], active_mission: bool) -> None:
                             confidence=f["confidence"], tactic=f["tactic"], technique=f["technique"], status="new", evidence=f["evidence"],
                             source="detection_engine"))
             elif a.status == "closed" and a.mission_id is None:
-                a.status, a.evidence = "new", f["evidence"]
+                a.status, a.evidence, a.ts = "new", f["evidence"], utcnow()
         if not active_mission:
-            for a in s.query(Alert).filter(Alert.status.in_(["new", "triaged"])).all():
-                if not any(a.id == "ALR-" + hashlib.sha1(k.encode()).hexdigest()[:8].upper() for k in keys):
+            for a in s.query(Alert).filter(Alert.source == "detection_engine", Alert.id.like("ALR-%"), Alert.status.in_(["new", "triaged"])).all():
+                if a.id not in active_ids:
                     a.status = "closed"
 
 
 def _maybe_trigger(findings: list[dict[str, Any]]) -> None:
     from ..workflow import get_manager
-    if not get_setting("auto_response"):
+    if not settings.legacy_host_writes or not get_setting("auto_response"):
         return
     actionable = [f for f in findings if f["severity"] in ("high", "critical") and f["confidence"] >= 0.75 and f["key"] not in _state["handled"]]
     now = time.time()
@@ -119,14 +124,14 @@ def _maybe_trigger(findings: list[dict[str, Any]]) -> None:
     mgr = get_manager()
     if mgr.active():
         return
-    keys = [f["key"] for f in findings]
+    keys = [f["key"] for f in actionable]
     first = min(_state["first_seen"].get(k, now) for k in keys)
     trigger = {"source": "monitor", "findings": [{k: f[k] for k in ("key", "rule", "title", "severity", "technique")} for f in actionable],
                "detected_at": first, "triggered_at": now}
-    _state["handled"].update(keys)
-    _state["pending_since"] = None
     try:
         res = mgr.start("live_response", None, trigger=trigger)
+        _state["handled"].update(keys)
+        _state["pending_since"] = None
         _state["triggered"].append({"mission_id": res["mission_id"], "ts": now, "findings": len(actionable)})
         bus.audit(f"Autonomous response: mission {res['mission_id']} launched for {len(actionable)} correlated detection(s)",
                   kind="decision", mission_id=res["mission_id"], agent="host-monitor", data=trigger)

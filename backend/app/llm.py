@@ -16,13 +16,25 @@ from pydantic import BaseModel
 
 from .config import settings
 from .db import get_setting
+from . import llm_integrations as vault
+from fastapi import HTTPException
 
 T = TypeVar("T", bound=BaseModel)
 _pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm")
 _status_cache: dict[str, Any] = {"ts": 0.0}
 
 
+def managed() -> bool:
+    return vault.current() is not None
+
+
 def resolve_mode() -> str:
+    try:
+        active = vault.current()
+    except HTTPException:
+        return "offline"
+    if active:
+        return active.provider
     mode = (get_setting("llm_mode") or settings.llm_mode or "auto").lower()
     if mode == "offline":
         return "offline"
@@ -40,26 +52,48 @@ def _ollama_available() -> bool:
     if now - _status_cache.get("ts", 0) < 30:
         return bool(_status_cache.get("ollama"))
     try:
-        r = httpx.get(settings.ollama_url + "/api/tags", timeout=0.6)
-        ok = r.status_code == 200 and any(m.get("name", "").startswith(settings.ollama_model) for m in r.json().get("models", []))
+        r = httpx.get(settings.ollama_url + "/api/tags", timeout=0.6, trust_env=False)
+        ok = r.status_code == 200 and any(m.get("name") in {settings.ollama_model, settings.ollama_model + ":latest"} for m in r.json().get("models", []))
     except Exception:
         ok = False
     _status_cache.update(ts=now, ollama=ok)
     return ok
 
 
+_http = httpx.Client(trust_env=False, follow_redirects=False, timeout=settings.llm_timeout_s)
+_async_http = httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=settings.llm_timeout_s)
+
+
 def chat_model(mode: str):
+    active = vault.current()
+    if active and active.provider != mode:
+        raise RuntimeError("Provider changed")
     if mode == "claude":
         from langchain_anthropic import ChatAnthropic
-        return ChatAnthropic(model=settings.anthropic_model, api_key=settings.anthropic_api_key, timeout=settings.llm_timeout_s,
+        return ChatAnthropic(model=active.model if active else settings.anthropic_model,
+                             api_key=active.credential.get_secret_value() if active else settings.anthropic_api_key,
+                             base_url=vault.ANTHROPIC, http_client=_http, http_async_client=_async_http,
+                             timeout=settings.llm_timeout_s,
                              max_tokens=2048, temperature=0)
     if mode == "ollama":
         from langchain_ollama import ChatOllama
-        return ChatOllama(model=settings.ollama_model, base_url=settings.ollama_url, temperature=0)
+        return ChatOllama(model=active.model if active else settings.ollama_model, base_url=settings.ollama_url,
+                          client_kwargs={"trust_env": False, "follow_redirects": False, "timeout": settings.llm_timeout_s},
+                          temperature=0)
     return None
 
 
 def provider_status() -> dict[str, Any]:
+    try:
+        active = vault.current()
+    except HTTPException:
+        return {"active": "offline", "label": "Provider vault unavailable", "managed": True}
+    if active:
+        return {"active": active.provider, "managed": True, "configured_mode": active.provider,
+                "claude_configured": active.provider == "claude",
+                "claude_model": active.model if active.provider == "claude" else None,
+                "ollama_model": active.model if active.provider == "ollama" else None,
+                "label": f"{active.provider.title()} {active.model}".strip()}
     mode = resolve_mode()
     return {
         "active": mode,
@@ -217,7 +251,7 @@ def reason(agent: str, task: str, context: dict[str, Any], schema: type[T], offl
         result = _pool.submit(run).result(timeout=settings.llm_timeout_s)
         return result, {"provider": mode, "agent": agent, "framework": "deepagents", "duration_ms": int((time.time() - t0) * 1000)}
     except Exception as e:  # noqa: BLE001 - any provider failure falls back
-        return offline(), {"provider": "offline", "fallback_from": mode, "fallback_reason": f"{e.__class__.__name__}: {str(e)[:160]}",
+        return offline(), {"provider": "offline", "fallback_from": mode, "fallback_reason": type(e).__name__,
                            "agent": agent, "duration_ms": int((time.time() - t0) * 1000)}
 
 
@@ -233,4 +267,4 @@ def generate_text(prompt: str, system: str) -> tuple[str | None, dict[str, Any]]
             p.get("text", "") for p in msg.content if isinstance(p, dict))
         return text, {"provider": mode, "duration_ms": int((time.time() - t0) * 1000)}
     except Exception as e:  # noqa: BLE001
-        return None, {"provider": "offline", "fallback_from": mode, "fallback_reason": str(e)[:160]}
+        return None, {"provider": "offline", "fallback_from": mode, "fallback_reason": type(e).__name__}

@@ -16,6 +16,7 @@ Classifies IT, OT, Host, Network, and Google Cloud assets across:
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 # --- port -> (application_class, service_name)
@@ -47,7 +48,7 @@ PORT_CLASS: dict[int, tuple[str, str]] = {
     8080:  ("web_server",     "HTTP alt"),
     8088:  ("workload",       "Operations Portal"),
     8443:  ("web_server",     "HTTPS alt"),
-    8000:  ("web_server",     "Aegis API"),
+    8000:  ("web_server",     "Emberwatch API"),
     9200:  ("database",       "Elasticsearch"),
     27017: ("database",       "MongoDB"),
     47001: ("system",         "WinRM listener"),
@@ -80,47 +81,16 @@ PROC_CLASS: dict[str, str] = {
     "dotnet":      "workload",
 }
 
-GCP_REGION_GEO: dict[str, dict[str, Any]] = {
-    "asia-south1":     {"region": "asia-south1", "city": "Mumbai, India", "country": "IN", "lat": 19.076, "lon": 72.877},
-    "asia-south2":     {"region": "asia-south2", "city": "Delhi, India", "country": "IN", "lat": 28.613, "lon": 77.209},
-    "asia-southeast1": {"region": "asia-southeast1", "city": "Singapore", "country": "SG", "lat": 1.352, "lon": 103.820},
-    "asia-east1":      {"region": "asia-east1", "city": "Changhua, Taiwan", "country": "TW", "lat": 24.051, "lon": 120.516},
-    "asia-northeast1": {"region": "asia-northeast1", "city": "Tokyo, Japan", "country": "JP", "lat": 35.676, "lon": 139.650},
-    "europe-west1":    {"region": "europe-west1", "city": "St. Ghislain, Belgium", "country": "BE", "lat": 50.450, "lon": 3.817},
-    "europe-west2":    {"region": "europe-west2", "city": "London, UK", "country": "GB", "lat": 51.507, "lon": -0.128},
-    "europe-west3":    {"region": "europe-west3", "city": "Frankfurt, Germany", "country": "DE", "lat": 50.110, "lon": 8.682},
-    "us-central1":     {"region": "us-central1", "city": "Iowa, USA", "country": "US", "lat": 41.261, "lon": -95.860},
-    "us-east1":        {"region": "us-east1", "city": "South Carolina, USA", "country": "US", "lat": 33.196, "lon": -80.013},
-    "us-east4":        {"region": "us-east4", "city": "Northern Virginia, USA", "country": "US", "lat": 39.043, "lon": -77.487},
-    "us-west1":        {"region": "us-west1", "city": "Oregon, USA", "country": "US", "lat": 45.594, "lon": -121.178},
-    "australia-southeast1": {"region": "australia-southeast1", "city": "Sydney, Australia", "country": "AU", "lat": -33.868, "lon": 151.209},
-}
-
-
 def _infer_geo(asset: dict[str, Any]) -> dict[str, Any]:
-    aid = asset.get("id", "")
+    """Only retain an explicitly reported provider region. Never geolocate host IPs."""
     sw = asset.get("software") or {}
-    ip = asset.get("ip") or ""
-    zone_or_region = str(sw.get("zone") or sw.get("region") or "")
-    for prefix, geo in GCP_REGION_GEO.items():
-        if zone_or_region.startswith(prefix):
-            return dict(geo)
-    if ip.startswith("203.0.113.") or "documentation" in (asset.get("tags") or []):
-        return {"region": "external-c2", "city": "TEST-NET-3 Adversary Relay", "country": "EXT", "lat": 50.110, "lon": 8.682}
-    if aid == "gcp-internet" or asset.get("zone") == "internet":
-        # Distribute external endpoints realistically across global cloud/CDN hubs by IP octet
-        try:
-            first = int(ip.split(".")[0]) if "." in ip else 0
-        except ValueError:
-            first = 0
-        if first in (13, 20, 40, 52, 104, 142, 172, 34, 35):
-            return {"region": "us-east", "city": "North America Cloud Edge", "country": "US", "lat": 38.907, "lon": -77.036}
-        if first in (18, 51, 185, 195):
-            return {"region": "eu-west", "city": "European Edge Relay", "country": "DE", "lat": 50.110, "lon": 8.682}
-        return {"region": "global-edge", "city": "Global Internet Ingress", "country": "GLB", "lat": 37.774, "lon": -122.419}
-    if ip.startswith("10.69.") or ip.startswith("10.80.") or ip.startswith("10.90.") or "this-host" in (asset.get("tags") or []):
-        return dict(GCP_REGION_GEO["asia-south1"])
-    return {"region": "corp-core", "city": "Enterprise Core DC", "country": "US", "lat": 40.712, "lon": -74.006}
+    if str(asset.get("id", "")).startswith("gcp-") or "gcp" in (asset.get("tags") or []):
+        for key in ("region", "zone"):
+            raw = str(sw.get(key) or "").rsplit("/", 1)[-1]
+            match = re.fullmatch(r"([a-z]+-[a-z]+[0-9]+)(?:-[a-z])?", raw)
+            if match:
+                return {"region": match.group(1)}
+    return {}
 
 
 def classify_service_by_port(port: int, process: str = "") -> tuple[str, str]:
@@ -426,27 +396,18 @@ def summary(nodes: dict[str, dict[str, Any]]) -> dict[str, Any]:
         c = cls.get("asset_class", "unknown")
         sens = cls.get("data_sensitivity", "internal_operational")
         risk = int(cls.get("risk_score") or 0)
-        geo = cls.get("geo") or _infer_geo({"id": nid, **node})
+        geo = _infer_geo({"id": nid, **node})
 
         tiers[t] = tiers.get(t, 0) + 1
         classes[c] = classes.get(c, 0) + 1
         sensitivity[sens] = sensitivity.get(sens, 0) + 1
 
-        reg_key = geo.get("region", "global")
-        reg = regions.setdefault(reg_key, {
-            "region": reg_key,
-            "city": geo.get("city", reg_key),
-            "country": geo.get("country", ""),
-            "lat": geo.get("lat", 0.0),
-            "lon": geo.get("lon", 0.0),
-            "assets": 0,
-            "threats": 0,
-            "max_risk": 0,
-        })
-        reg["assets"] += 1
-        if risk >= 55 or node.get("status") in ("compromised", "suspicious") or t == "unknown_unauthorized":
-            reg["threats"] += 1
-        reg["max_risk"] = max(reg["max_risk"], risk)
+        if geo:
+            reg = regions.setdefault(geo["region"], {**geo, "assets": 0, "threats": 0, "max_risk": 0})
+            reg["assets"] += 1
+            if risk >= 55 or node.get("status") in ("compromised", "suspicious") or t == "unknown_unauthorized":
+                reg["threats"] += 1
+            reg["max_risk"] = max(reg["max_risk"], risk)
 
         high_risk.append({
             "id": nid,

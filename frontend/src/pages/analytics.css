@@ -1,0 +1,117 @@
+.aegis-main .command-page {padding:8px 20px 24px 0;grid-template-columns:minmax(0,1fr);width:100%}
+.analytics {--gap:clamp(12px,1.15vw,22px);--pad:clamp(14px,1.25vw,24px);min-width:0}
+.greeting,.metrics a span,.metrics a strong,.tile header,.bar-axis,.volume-bars aside,.compliance>div {display:flex;align-items:center;justify-content:space-between}
+.greeting {gap:20px;margin-bottom:var(--gap)}
+.greeting p {display:none}
+.greeting h1 {font-size:clamp(31px,2.6vw,42px);font-weight:450;line-height:1.35;letter-spacing:-.025em}
+.greeting strong {color:#ffffff75;font-weight:650}
+.greeting small {margin-left:auto;color:#efdfd9;font-size:13px}
+.glass-action {padding:10px 18px;font-weight:550;font-size:15px;border-radius:9px;text-align:center}
+.glass-action:hover {filter:brightness(1.3)}
+.metrics,.analytics-grid {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--gap)}
+.metrics {margin-bottom:var(--gap)}
+.metrics a,.tile {background:#171717;min-width:0;border-radius:18px;padding:var(--pad)}
+.metrics a {background:#ffffff0b;transition:background .18s}
+.metrics a:hover {background:#ffffff15}
+.metrics a span {justify-content:flex-start;gap:10px;color:#ffffffaa;font-size:clamp(13px,1.1vw,18px);font-weight:500}
+.metrics svg,.tile header button,.tile select {width:36px;height:36px;border-radius:8px;padding:9px;background:#ffffff0b;color:white}
+.metrics a strong {margin-top:clamp(16px,1.55vw,32px);font-size:clamp(22px,1.8vw,31px);line-height:1.2;font-weight:650}
+.metrics a small {font-size:12px;padding:5px 9px;background:#ffffff12;border-radius:20px;font-weight:500}
+.analytics-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
+.tile {display:flex;flex-direction:column}
+.tile header {align-items:start;min-height:42px}
+.tile h2 {font-size:clamp(18px,1.35vw,22px);font-weight:600;line-height:1.4;letter-spacing:-.015em}
+.tile h2 small {display:block;font-size:14px;font-weight:400;color:#999;margin-top:3px}
+.tile header button {display:grid;place-items:center}
+.tile header button:hover,.tile select:hover {background:#333}
+.tile header button svg {width:17px;height:17px}
+.tile select {width:auto;font-size:13px;padding:0 8px;font-weight:550}
+.tile option {background:#222}
+.chart-note {position:relative}
+.chart-note p {position:absolute;right:0;top:42px;background:#303030;border-radius:10px;width:205px;padding:12px;font-size:13px;z-index:2}
+.trend>svg,.firewall>svg,.candles>svg {height:clamp(190px,15vw,300px);width:100%;margin-top:auto}
+.breakdown>svg path[stroke],.operations>svg path[stroke] {filter:drop-shadow(0 0 4px #fc643355)}
+.firewall>svg {height:clamp(190px,16vw,320px)}
+.firewall {padding-bottom:8px}
+.volume-bars {display:flex;flex:1;align-items:end;gap:1.5%;margin:6% 5% 14px;position:relative;min-height:136px}
+.volume-bars>a {position:relative;flex:1;background:repeating-linear-gradient(-35deg,#353535 0 1px,#202020 1px 3px);border-radius:7px;min-width:0}
+.volume-bars>a:nth-child(5){margin-right:8%}
+.volume-bars span {display:block}
+.volume-bars>a span {position:absolute;bottom:0;width:100%;border-radius:6px;display:flex;align-items:end;justify-content:center;padding-bottom:6px;font-size:clamp(8px,.65vw,12px);font-weight:650}
+.volume-bars>a span:before {content:'';position:absolute;top:7px;height:2px;width:58%;background:white;border-radius:3px}
+.volume-bars aside {position:absolute;bottom:20%;inset-inline:-6%;font-size:11px;color:#999;pointer-events:none}
+.bar-axis {height:7px;border-radius:6px;background:#232323;margin:0 4% 4px}
+.bar-axis i {width:8px;height:8px;background:white;border:2px solid #fe4a23;box-shadow:0 0 6px #fe4a2355;border-radius:50%}
+.bar-axis i:nth-child(2){border-color:#8d5cfc}
+.queue,.candles {grid-column:span 2}
+.reports .queue {grid-column:1/-1}
+.queue {padding:0;overflow:hidden}
+.queue header {padding:var(--pad)}
+.queue-scroll {overflow:auto}
+.queue table {width:100%;font-size:14px;text-align:left;white-space:nowrap}
+.queue th,.queue td {padding:13px var(--pad);border-block:1px solid #ffffff09}
+.queue th {color:#999;background:#1c1c1c;font-size:12px;font-weight:450;padding-block:9px}
+.queue td:last-child,.queue th:last-child {text-align:right}
+.queue button:hover {text-decoration:underline}
+.severity {color:#ff663e;background:#fe4a2314;border-radius:5px;padding:4px 8px;font-size:12px}
+.medium {color:#ffcf59;background:#ffcf5914}
+.critical {color:#ff6670;background:#ff667014}
+.risk-bars {display:flex;gap:3px;transform:skew(-5deg)}
+.risk-bars i {width:3px;height:17px;border-radius:3px}
+.operations {background:radial-gradient(ellipse at 40% 95%,#62211966,transparent 65%),#171717}
+.operations>svg {flex:1;min-height:210px}
+.incident p,.incident footer {font-size:15px;color:#aaa;line-height:1.6}
+.incident p {flex:1;padding:6px 0 18px;border-bottom:1px solid #ffffff0b}
+.incident footer {padding:14px;background:#202020;border-radius:10px;margin-top:18px;font-size:14px}
+.incident footer strong {color:white;font-weight:600}
+.incident footer span {float:right}
+.compliance>div {flex:1;padding:10px 14px;border-radius:10px;background:color-mix(in srgb,currentColor 9%,transparent);margin-top:10px;font-size:14px;font-weight:600}
+.compliance span {background:currentColor;border-radius:6px;padding:4px 8px;-webkit-text-fill-color:black;font-weight:700}
+@media(max-width:1100px){
+ .analytics-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .queue {grid-column:1/-1;order:2}
+ .metrics {display:flex;overflow:auto;scrollbar-width:none;scroll-snap-type:x mandatory}
+ .metrics a {flex:1 0 190px;scroll-snap-align:start}
+}
+@media(max-width:800px){
+ .aegis-main .command-page {padding:6px 16px 30px}
+ .analytics-grid {grid-template-columns:minmax(0,1fr)}
+ .greeting {display:grid;grid-template-columns:1fr auto;gap:12px 0;margin-bottom:16px}
+ .greeting>div {grid-area:1/1/2/3}
+ .greeting p {display:block;font-weight:600;font-size:18px;margin-bottom:5px}
+ .greeting h1 {font-size:clamp(23px,7vw,32px)}
+ .greeting small {grid-area:1/2;align-self:start;padding-top:4px;font-size:12px;color:#bbb}
+ .reports .greeting p {visibility:hidden}
+ .glass-action {grid-column:1/-1}
+ .metrics a {flex:0 0 76%;padding:16px}
+ .metrics a span {font-size:16px}
+ .metrics a strong {margin-top:24px;font-size:25px}
+ .volume {order:-1;height:264px}
+ .queue,.candles {grid-column:1}
+ .volume-bars>a span {font-size:9px}
+ .trend>svg,.firewall>svg {height:215px}
+ .tile {border-radius:16px}
+ .candles {overflow:auto}
+ .candles>svg {min-width:560px}
+}
+
+.command-page .command-hero {background:transparent;border:0;padding:8px 0}
+.command-page .command-hero:before {display:none}
+.command-page .command-hero h1 {font-size:clamp(28px,2.6vw,42px);font-weight:500;letter-spacing:-.025em}
+.command-page :is(.command-posture,.command-panel,.command-stat) {border:none;background:#171717;border-radius:18px}
+.command-page .command-meter div {background:linear-gradient(90deg,#fe4a23,#8d5cfc)}
+
+.metrics a {display:flex;flex-direction:column;justify-content:space-between}
+.volume-bars>a {max-width:22%;min-width:0}
+.volume-bars>a span {font-size:12px;min-height:2px;overflow:hidden}
+.greeting select {border-radius:9px;background:#252525;padding:10px;font-size:14px}
+.queue a:hover {text-decoration:underline}
+.queue-scroll {max-height:480px}
+.reports .incident {overflow-wrap:anywhere}
+@media(max-width:800px){.greeting select {grid-row:2;grid-column:1/-1}.greeting .glass-action {grid-row:3}.metrics a {min-width:220px}}
+
+.greeting .glass-action:disabled {opacity:.5;cursor:default}
+.greeting .glass-action:disabled:hover {filter:none}
+.queue td a {color:#ff967e}
+.metrics a:focus-visible {outline-offset:-3px}
+@media(max-width:1100px){.volume {min-height:266px}}

@@ -187,3 +187,12 @@ def test_live_report_html_and_markdown_rendering():
     doc = reports.to_html(live_rep)
     assert "dfir-incident-02" in md and "HD-001" in md and "AP-001" in md
     assert "<!doctype html>" in doc and "Print / Save as PDF" in doc
+
+
+def test_no_unobserved_geography():
+    for category in ("server", "remote", "network"):
+        asset = {"id": "local", "category": category, "ip": "8.8.8.8",
+                 "software": {"classification_tier": "known_managed", "geo": {"region": "asia-south1"}}}
+        assert classifier._infer_geo(asset) == {}
+        assert classifier.summary({"local": asset})["by_region"] == []
+    assert classifier._infer_geo({"id": "gcp-vm-test", "software": {"zone": "us-central1-f"}}) == {"region": "us-central1"}

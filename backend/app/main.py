@@ -3,23 +3,34 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 from contextlib import asynccontextmanager
+from datetime import timedelta
+from ipaddress import ip_address
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 
 from . import llm, policy, reports
+from . import mailer, inventory_feeds
+from .feeds import feed_user, router as feed_router
+from .access import access, audit as security_audit, authorize, router as access_router
+from .llm_integrations import router as llm_router
 from .agents.inventory import coverage_metrics
+from .command import router as command_router
 from .config import settings
 from .db import (
     AgentVersion, Alert, Approval, Asset, AuditEvent, Backup, BusinessService, Dependency, Evidence, Mission, Patch, Policy,
-    TelemetryEvent, Vulnerability, all_settings, init_db, session_scope, set_setting,
+    TelemetryEvent, Vulnerability, all_settings, init_db, session_scope, set_setting, utcnow,
 )
+from .defence.api import router as defence_router
 from .events import bus
+from . import fix_reviews, workspace_users, identity
 from .graphsvc import graph_payload
 from .runtime import RUNTIMES
 from .sandbox import sandbox
@@ -28,6 +39,33 @@ from .seed import counts, seed_all
 from .workflow import get_manager
 
 LIVE = settings.data_source == "live"
+
+
+def _development_client(connection: Request | WebSocket) -> bool:
+    if not connection.client:
+        return False
+    host = connection.client.host
+    if host in ("testclient", "testserver", "localhost"):
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _allow_browser_origin(connection: Request | WebSocket) -> bool:
+    origin = connection.headers.get("origin")
+    if access.production:
+        return origin is None or origin == access.origin
+    if origin is None or origin in settings.cors_origins:
+        return True
+    scheme = "https" if connection.url.scheme in ("https", "wss") else "http"
+    return origin == f"{scheme}://{connection.url.netloc}"
+
+
+def _require_legacy_host_writes() -> None:
+    if not LIVE or not settings.legacy_host_writes:
+        raise HTTPException(403, "Legacy host writes are disabled")
 
 
 def _counts() -> dict[str, int]:
@@ -48,16 +86,36 @@ def _scenarios() -> dict[str, Any]:
 async def lifespan(app: FastAPI):
     bus.bind_loop(asyncio.get_running_loop())
     init_db()
+    identity.check_configuration()
+    with session_scope() as s:
+        if access.production and (s.get(Policy, "POL-001") or s.get(Asset, "srv-ad-01")):
+            raise RuntimeError("Synthetic database detected. Provide a dedicated production volume.")
+        for finding in s.query(Vulnerability).filter(Vulnerability.status == "mitigated"):
+            if (finding.closed_evidence or {}).get("by") == "secops-operator":
+                finding.status = "open"
+                finding.closed_evidence = None
+        for evidence in s.query(Evidence).filter(
+            Evidence.stage == "patching", Evidence.result == "pass",
+            Evidence.title.startswith("Compensating mitigation recorded"),
+        ):
+            if (evidence.data or {}).get("by") == "secops-operator":
+                evidence.result = "info"
+                evidence.title = evidence.title.replace("Compensating mitigation recorded", "Compensating control proposed", 1)
     if LIVE:
         from .host import metrics, monitor, sync
-        try:
-            await asyncio.to_thread(sandbox._kill_stale)  # the synthetic sandbox is not used on a live host
-        except Exception:
-            pass
+        if settings.legacy_host_writes:
+            try:
+                await asyncio.to_thread(sandbox._kill_stale)
+            except Exception:
+                pass
         with session_scope() as s:
             synthetic = s.query(Policy).filter(Policy.id == "POL-001").count() > 0 or s.query(Asset).filter(Asset.id == "srv-ad-01").count() > 0
             empty = s.query(Asset).count() == 0
-        await asyncio.to_thread(sync.full_sync, synthetic or empty, synthetic)
+        if access.production:
+            # Never reset data tables or expire pending approvals based on inventory size.
+            await asyncio.to_thread(sync.full_sync, False, False)
+        else:
+            await asyncio.to_thread(sync.full_sync, synthetic or empty, synthetic)
         policy.set_baseline()
         get_manager().recover_on_startup()
         metrics.start()
@@ -76,8 +134,69 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(sandbox.stop_all)
 
 
-app = FastAPI(title="Self-Evolving Autonomous Cyber Defense Platform", version="1.0.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins + ["*"], allow_methods=["*"], allow_headers=["*"])
+app = FastAPI(title="Emberwatch Cyber Defense", version="1.0.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=[access.origin] if access.production else settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "backend", access.hostname] if access.production else ["127.0.0.1", "localhost", "backend", "testserver"])
+
+
+@app.middleware("http")
+async def protect_local_app(request: Request, call_next):
+    if not _allow_browser_origin(request):
+        return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
+    if not access.production and not _development_client(request):
+        return JSONResponse({"detail": "Development mode requires loopback"}, status_code=403)
+    if LIVE and settings.legacy_host_writes:
+        try:
+            local = request.client is not None and ip_address(request.client.host).is_loopback
+        except ValueError:
+            local = False
+        if not local or request.url.hostname not in ("localhost", "127.0.0.1", "::1"):
+            return JSONResponse({"detail": "Legacy live writes require a loopback connection"}, status_code=403)
+    path = request.scope["path"]
+    mutation = request.method not in ("GET", "HEAD", "OPTIONS")
+    authenticated_area = access.production or path.startswith(("/api/session", "/api/integrations", "/api/users"))
+    if not authenticated_area:
+        return await call_next(request)
+    if mutation and not request.headers.get("origin") and (
+        access.cookie in request.cookies or path == "/api/session" or path.startswith("/api/auth/")
+    ) and "authorization" not in request.headers:
+        return JSONResponse({"detail": "Origin required for session requests"}, status_code=403)
+    if path == "/api/ingest/assets" and request.method == "POST" and access.production:
+        user = await asyncio.to_thread(inventory_feeds.inventory_user, request.headers.get("authorization", ""))
+    elif path == "/api/ingest/alerts" and request.method == "POST" and access.production:
+        user = await asyncio.to_thread(feed_user, request.headers.get("authorization", ""))
+    else:
+        user = await asyncio.to_thread(access.authenticate, request)
+    request.state.user = user
+    request.state.principal = user.principal if user else None
+    request.state.role = user.role if user else None
+    denied = authorize(request.method, path, user)
+    request_id = secrets.token_hex(16)
+    if denied:
+        if mutation or denied == 403:
+            await asyncio.to_thread(security_audit, user, request.method, "restricted", str(denied), request_id)
+        detail = "Authentication required" if denied == 401 else "Access denied"
+        return JSONResponse({"detail": detail}, status_code=denied, headers={"Cache-Control": "no-store"})
+    if mutation:
+        # Persist intent before dispatch. No mutation proceeds if this commit fails.
+        await asyncio.to_thread(security_audit, user, request.method, "request", "accepted", request_id)
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        if status == 422 and path.startswith(("/api/auth/", "/api/integrations/smtp")):
+            # Validation errors may contain the rejected input, including secrets.
+            response = JSONResponse({"detail": "Check the SMTP host, port and sender." if path.endswith("/smtp") else "Check the email, password length and code format."}, status_code=422)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Request-ID"] = request_id
+        if path.endswith("/report"):
+            response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+        return response
+    finally:
+        if mutation:
+            route = getattr(request.scope.get("route"), "path", "unknown")
+            await asyncio.to_thread(security_audit, request.state.user, request.method, route, str(status), request_id)
 
 
 def rows(model, *filters, order=None, limit: int | None = None) -> list[dict[str, Any]]:
@@ -104,9 +223,10 @@ def system() -> dict[str, Any]:
         from .host import probe
         from .host.live_workflow import STAGE_META
         ident = probe.host_identity()
-        return {"mode": "live", "llm": llm.provider_status(), "sandbox": {"mode": "live-host", "host": ident["hostname"]},
+        return {"mode": "live", "legacy_host_writes": settings.legacy_host_writes,
+                "llm": llm.provider_status(), "sandbox": {"mode": "live-host", "host": ident["hostname"]},
                 "host": {k: ident[k] for k in ("hostname", "os", "primary_ip", "user", "admin", "cpus", "memory_gb", "boot_time", "domain")},
-                "policy_integrity": policy.integrity_check(), "settings": all_settings(), "scenarios": _scenarios(), "stages": STAGE_META,
+                "policy_integrity": policy.integrity_check(), "settings": _effective_settings(), "scenarios": _scenarios(), "stages": STAGE_META,
                 "counts": _counts()}
     return {"mode": "synthetic", "llm": llm.provider_status(), "sandbox": sandbox.status(), "policy_integrity": policy.integrity_check(),
             "settings": all_settings(), "scenarios": SCENARIOS, "counts": counts()}
@@ -220,7 +340,10 @@ def telemetry(source: str | None = None, parsed: bool | None = None, q: str | No
 # ----------------------------------------------------------------------------- threats / vulns / patches / backups
 @app.get("/api/alerts")
 def alerts() -> list[dict[str, Any]]:
-    return rows(Alert, order=Alert.ts.desc())
+    with session_scope() as db:
+        query = db.query(Alert, Asset.hostname).outerjoin(Asset, Asset.id == Alert.asset_id)
+        return [{**row.to_dict(), "asset_name": hostname}
+                for row, hostname in query.order_by(Alert.ts.desc())]
 
 
 def _vuln_runbook(v: dict[str, Any], hostname: str) -> tuple[str, str, bool]:
@@ -230,18 +353,9 @@ def _vuln_runbook(v: dict[str, Any], hostname: str) -> tuple[str, str, bool]:
     if LIVE:
         from .host import probe
         is_adm = probe.is_admin()
-    if vid.startswith("GCP-EXP-"):
-        cmd = v.get("fixed_version") or "gcloud compute firewall-rules update <RULE> --source-ranges=10.0.0.0/8"
-        return "cloud", cmd, False
-    if vid == "GCP-IAM-DEFAULT-SA":
-        return "cloud", (
-            f"gcloud iam service-accounts create workload-least-priv --project=gc-hh-secops-pjnp-tempno && "
-            f"gcloud compute instances set-service-account {hostname} --zone=asia-south1-a --service-account=workload-least-priv@gc-hh-secops-pjnp-tempno.iam.gserviceaccount.com --scopes=cloud-platform"
-        ), False
-    if vid == "GCP-GOV-OWNERSHIP":
-        return "cloud", f"gcloud compute instances add-labels {hostname} --zone=asia-south1-a --labels=owner=secops-team,env=prod,managed_by=aegis", False
-    if vid == "GCP-DRIFT-ORPHANED":
-        return "cloud", "gcloud compute instances list --filter='status=TERMINATED AND labels.goog-ec-src=vm_add-gcloud' --format='value(name,zone)'", False
+    if vid.startswith("GCP-"):
+        # Discovery has no authorized replacement source ranges, labels or identities.
+        return "cloud", v.get("fixed_version") or "Review the effective ingress policy and approve a scoped replacement.", False
     if vid == "WL-LOCKOUT":
         return "workload", "POST /api/vulnerabilities/WL-LOCKOUT/action {\"action\": \"remediate\"}  # Rotates admin secret & enforces 5-attempt lockout", True
     if vid == "POS-AV-RTP":
@@ -274,7 +388,7 @@ def vulnerabilities() -> list[dict[str, Any]]:
         v["asset_hostname"] = hname
         v["domain"] = domain
         v["runbook_cmd"] = cmd
-        v["auto_fixable"] = auto_ok and v["status"] == "open"
+        v["auto_fixable"] = auto_ok and v["status"] == "open" and (not LIVE or settings.legacy_host_writes)
     return out
 
 
@@ -304,6 +418,7 @@ async def scan_vulnerabilities() -> dict[str, Any]:
 async def remediate_auto_vulnerabilities() -> dict[str, Any]:
     if not LIVE:
         return {"ok": True, "applied": []}
+    _require_legacy_host_writes()
     import hashlib
     import time as _time
     import uuid
@@ -355,6 +470,7 @@ async def vulnerability_action(vuln_id: str, body: VulnActionBody) -> dict[str, 
         return {"ok": True, "id": vuln_id, "status": "open"}
 
     if body.action == "remediate" and LIVE:
+        _require_legacy_host_writes()
         from .host import patcher
         fn_name = patcher._REMEDIATIONS.get(vuln_id) or ("enable_firewall_profile" if vuln_id.startswith("POS-FW-") else None)
         if fn_name:
@@ -384,23 +500,21 @@ async def vulnerability_action(vuln_id: str, body: VulnActionBody) -> dict[str, 
     dig = hashlib.sha256(json.dumps(ev_payload, sort_keys=True).encode()).hexdigest()
     with session_scope() as s:
         v = s.get(Vulnerability, vuln_id)
-        if v:
-            v.status = "mitigated"
-            v.closed_evidence = ev_payload
+        if v is None or v.status != "open":
+            raise HTTPException(409, "A control proposal requires an open finding")
         s.add(Evidence(
             id=f"EV-{uuid.uuid4().hex[:8]}",
             stage="patching",
-            title=f"Compensating mitigation recorded for {vuln_id} ({hname})",
+            title=f"Compensating control proposed for {vuln_id} ({hname})",
             execution="system",
-            result="pass",
+            result="info",
             asset_id=vdict["asset_id"],
             data=ev_payload,
             sha256=dig,
         ))
-    bus.audit(f"Mitigated finding {vuln_id} on {hname}", kind="decision", agent="autonomous-patching", data=ev_payload)
-    bus.publish("evidence", {"id": vuln_id, "status": "mitigated"})
-    bus.publish("asset", {"id": vdict["asset_id"]})
-    return {"ok": True, "id": vuln_id, "status": "mitigated", "evidence": ev_payload}
+    bus.audit(f"Proposed control for finding {vuln_id} on {hname}", kind="decision", data=ev_payload)
+    bus.publish("evidence", {"id": vuln_id, "status": "proposed"})
+    return {"ok": True, "id": vuln_id, "status": "open", "control_status": "proposed", "evidence": ev_payload}
 
 
 @app.get("/api/patches")
@@ -431,6 +545,8 @@ def scenarios() -> dict[str, Any]:
 
 @app.post("/api/missions")
 async def start_mission(body: StartMission) -> dict[str, Any]:
+    if body.scenario.startswith("live"):
+        _require_legacy_host_writes()
     try:
         return await asyncio.to_thread(get_manager().start, body.scenario, body.speed)
     except ValueError as e:
@@ -549,8 +665,13 @@ def report(mission_id: str, format: str = "json", inline: bool = False):
 # ----------------------------------------------------------------------------- approvals & policies
 @app.get("/api/approvals")
 def approvals(status: str | None = None) -> list[dict[str, Any]]:
-    filters = [Approval.status == status] if status else []
-    return rows(Approval, *filters, order=Approval.created_at.desc(), limit=100)
+    with session_scope() as s:
+        query = s.query(Approval).order_by(Approval.created_at.desc())
+        if status:
+            return [a.to_dict() for a in query.filter(Approval.status == status)]
+        pending = query.filter(Approval.status == "pending").all()
+        history = query.filter(Approval.status != "pending").limit(100).all()
+        return [a.to_dict() for a in pending + history]
 
 
 class Decision(BaseModel):
@@ -560,9 +681,12 @@ class Decision(BaseModel):
 
 
 @app.post("/api/approvals/{approval_id}")
-async def decide(approval_id: str, body: Decision) -> dict[str, Any]:
+async def decide(approval_id: str, body: Decision, request: Request) -> dict[str, Any]:
     try:
-        return await asyncio.to_thread(get_manager().decide, approval_id, body.decision, body.actor, body.comment)
+        if approval_id.startswith(fix_reviews.PREFIX):
+            return await asyncio.to_thread(fix_reviews.decide, approval_id, body.decision, getattr(request.state, "user", None), body.comment)
+        actor = request.state.principal if access.production else ("legacy-local-operator" if LIVE else body.actor)
+        return await asyncio.to_thread(get_manager().decide, approval_id, body.decision, actor, body.comment)
     except KeyError:
         raise HTTPException(404, "approval not found")
     except ValueError as e:
@@ -633,6 +757,8 @@ class SynthesizeBody(BaseModel):
 
 @app.post("/api/agents/synthesize")
 async def synthesize_agent(body: SynthesizeBody) -> dict[str, Any]:
+    if LIVE:
+        raise HTTPException(403, "Direct specialist activation is restricted to synthetic mode")
     from .agents import adaptive
     return await asyncio.to_thread(adaptive.synthesize_specialist, body.target_gap, None, None)
 
@@ -657,6 +783,18 @@ async def validate_attack_paths() -> dict[str, Any]:
     return res
 
 
+def _source_percentages(*counts: int) -> list[int]:
+    """Round shares by largest remainder without inventing a nonzero category."""
+    total = sum(counts)
+    if not total:
+        return [0] * len(counts)
+    shares = [100 * n // total for n in counts]
+    order = sorted(range(len(counts)), key=lambda i: 100 * counts[i] % total, reverse=True)
+    for index in order[:100 - sum(shares)]:
+        shares[index] += 1
+    return shares
+
+
 @app.get("/api/soc/executive")
 async def soc_executive() -> dict[str, Any]:
     """Unified Sentinel / Executive SOC Command payload across GCP Cloud + Live Workspace + Agents."""
@@ -664,10 +802,17 @@ async def soc_executive() -> dict[str, Any]:
     from .connectors import gcp
     from .host import classifier
 
+    now = utcnow()
+    trend_start = now - timedelta(hours=1)
     with session_scope() as s:
         asset_rows = [a.to_dict() for a in s.query(Asset).filter(Asset.known.is_(True)).all()]
         vuln_rows = [v.to_dict() for v in s.query(Vulnerability).order_by(Vulnerability.cvss.desc()).all()]
-        alert_rows = [a.to_dict() for a in s.query(Alert).order_by(Alert.ts.desc()).limit(100).all()]
+        alert_rows = [a.to_dict() for a in s.query(Alert).order_by(Alert.ts.desc()).limit(6).all()]
+        active_by_severity = dict(s.query(Alert.severity, func.count()).filter(
+            Alert.status.in_(("new", "triaged", "correlated"))).group_by(Alert.severity).all())
+        alert_total = s.query(Alert).count()
+        alert_closed = s.query(Alert).filter(Alert.status == "closed").count()
+        recent_alerts = s.query(Alert.ts, Alert.severity).filter(Alert.ts > trend_start, Alert.ts <= now).all()
         mission_rows = [m.to_dict() for m in s.query(Mission).order_by(Mission.started_at.desc()).limit(12).all()]
         tele_total = s.query(TelemetryEvent).count()
         tele_by_src = dict(s.query(TelemetryEvent.source, func.count()).group_by(TelemetryEvent.source).all())
@@ -692,38 +837,39 @@ async def soc_executive() -> dict[str, Any]:
     ap = await asyncio.to_thread(attack_path.analyze_attack_paths, 6)
     adap = adaptive.adaptive_status()
 
-    live_det: list[dict[str, Any]] = []
     host_meta: dict[str, Any] | None = None
     if LIVE:
-        from .host import detect, emulation, monitor, probe, sync, workload
+        from .host import detect, emulation, monitor, probe, sync
         ident = probe.host_identity()
         p = sync.posture()
         mon = monitor.status()
-        live_det = mon["findings"]
         host_meta = {
             "host": {k: ident[k] for k in ("hostname", "os", "primary_ip", "user", "admin", "cpus", "memory_gb", "boot_time")},
             "defender": p.get("defender") or {},
             "firewall": p.get("firewall") or [],
-            "workload": {**workload.health(), "url": workload.url("/"), "config": workload.config_state()},
-            "monitor": {k: mon[k] for k in ("running", "last_tick", "ticks", "auto_response", "triggered")},
-            "emulation": emulation.status(),
+            "workload": _workload_observation(),
+            "monitor": {k: mon[k] for k in ("running", "last_tick", "ticks", "auto_response", "legacy_host_writes", "triggered")},
+            "emulation": emulation.status() if settings.legacy_host_writes else {"enabled": False, "running": False},
             "watchlist": detect.ioc_watchlist(),
         }
 
     open_vulns = [v for v in vuln_rows if v["status"] == "open"]
-    closed_vulns = [v for v in vuln_rows if v["status"] in ("closed", "mitigated")]
-    open_alerts = [a for a in alert_rows if a["status"] in ("new", "correlated")]
-    closed_alerts = [a for a in alert_rows if a["status"] in ("contained", "closed")]
+    # Full active population, independent of the investigation table page.
+    sev_counts = dict.fromkeys(("critical", "high", "medium", "low", "informational", "unknown"), 0)
+    def add_severity(level: str, count: int = 1) -> None:
+        if level == "info":
+            level = "informational"
+        sev_counts[level if level in sev_counts else "unknown"] += count
 
-    # Severity distribution combining open findings + active alerts + live detections
-    sev_counts = {
-        "critical": sum(1 for v in open_vulns if v["cvss"] >= 9) + sum(1 for a in open_alerts if a["severity"] == "critical") + sum(1 for d in live_det if d["severity"] == "critical"),
-        "high": sum(1 for v in open_vulns if 7 <= v["cvss"] < 9) + sum(1 for a in open_alerts if a["severity"] == "high") + sum(1 for d in live_det if d["severity"] == "high"),
-        "medium": sum(1 for v in open_vulns if 4 <= v["cvss"] < 7) + sum(1 for a in open_alerts if a["severity"] == "medium") + sum(1 for d in live_det if d["severity"] == "medium"),
-        "low": sum(1 for v in open_vulns if v["cvss"] < 4) + sum(1 for a in open_alerts if a["severity"] == "low"),
-        "informational": len(ap["ci_validations"]),
-        "unknown": cls.get("unauthorized", 0),
-    }
+    for severity, total in active_by_severity.items():
+        add_severity(severity, total)
+    # The monitor has already persisted its detections as alerts.
+    for finding in open_vulns:
+        score = finding.get("cvss")
+        if score is None or finding["id"].startswith("GCP-EXP-") and score == 0:
+            add_severity("unknown")
+        else:
+            add_severity("critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low")
 
     # Domain / type distribution
     gcp_assets = [a for a in asset_rows if a["id"].startswith("gcp-")]
@@ -737,42 +883,31 @@ async def soc_executive() -> dict[str, Any]:
 
     # Investigation status table (alerts + live detections + top open posture/GCP findings)
     inv_rows: list[dict[str, Any]] = []
-    for d in live_det[:5]:
-        inv_rows.append({
-            "id": d["rule"],
-            "entity": d.get("asset_id") or "host",
-            "title": d["title"],
-            "severity": d["severity"],
-            "status": "Active Threat",
-            "assignment": "threat-detection",
-            "age": "live",
-            "asset_id": d.get("asset_id"),
-        })
     for al in alert_rows[:6]:
         inv_rows.append({
-            "id": al["id"],
+            "kind": "alert", "id": al["id"],
             "entity": al.get("asset_id") or al["rule"],
             "title": al["title"],
             "severity": al["severity"],
             "status": al["status"].capitalize(),
-            "assignment": "threat-containment" if al["status"] in ("contained", "closed") else "defense-orchestrator",
+            "source": al["source"],
             "age": al["technique"],
             "asset_id": al.get("asset_id"),
         })
     for v in open_vulns[:8]:
-        sev_lbl = "critical" if v["cvss"] >= 9 else "high" if v["cvss"] >= 7 else "medium" if v["cvss"] >= 4 else "low"
+        sev_lbl = "unknown" if v["id"].startswith("GCP-EXP-") and not v["cvss"] else "critical" if v["cvss"] >= 9 else "high" if v["cvss"] >= 7 else "medium" if v["cvss"] >= 4 else "low"
         inv_rows.append({
             "id": v["id"],
             "entity": nodes_map.get(v["asset_id"], {}).get("hostname", v["asset_id"]),
             "title": v["title"],
             "severity": sev_lbl,
             "status": "Open Finding",
-            "assignment": "attack-path-intel" if v["id"].startswith("GCP-") else "autonomous-patching",
+            "kind": "finding",
             "age": f"CVSS {v['cvss']}",
             "asset_id": v["asset_id"],
         })
 
-    # MTTD / MTTR from completed missions (fallback to live benchmarks)
+    # MTTD / MTTR from recorded mission measurements only
     mttd_vals: list[float] = []
     mttr_vals: list[float] = []
     for m in mission_rows:
@@ -782,47 +917,28 @@ async def soc_executive() -> dict[str, Any]:
             mttd_vals.append(float(live_m["time_to_detect_s"]))
         if live_m.get("time_to_recover_s") is not None:
             mttr_vals.append(float(live_m["time_to_recover_s"]))
-        elif m.get("ended_at") and m.get("started_at") and m.get("status") == "completed":
-            pass
     for m in mission_rows:
         m.pop("report", None)
 
-    avg_mttd_s = round(sum(mttd_vals) / len(mttd_vals), 1) if mttd_vals else 6.3
-    avg_mttr_s = round(sum(mttr_vals) / len(mttr_vals), 1) if mttr_vals else 84.0
+    avg_mttd_s = round(sum(mttd_vals) / len(mttd_vals), 1) if mttd_vals else None
+    avg_mttr_s = round(sum(mttr_vals) / len(mttr_vals), 1) if mttr_vals else None
 
-    total_items = len(vuln_rows) + len(alert_rows)
-    closed_items = len(closed_vulns) + len(closed_alerts)
-    managed_ratio = round((cls.get("known_managed", 0) / max(1, cls["total"])) * 100)
-    closure_pct = round((closed_items / total_items) * 100) if total_items else managed_ratio
-    if closure_pct == 0 and mission_rows:
-        closure_pct = round((sum(1 for m in mission_rows if m["status"] == "completed") / len(mission_rows)) * 100)
+    total_items = len(vuln_rows) + alert_total
+    closed_items = sum(v["status"] == "closed" for v in vuln_rows) + alert_closed
+    closure_pct = round(closed_items / total_items * 100) if total_items else None
 
     # Source distribution (Cloud vs Endpoint vs Identity/Network)
     cloud_cnt = len(gcp_assets) + tele_by_src.get("gcp_vpc_flow_raw", 0) + tele_by_src.get("cloud_inventory", 0)
     endpoint_cnt = sum(1 for a in asset_rows if a["category"] in ("server", "workload", "service", "process", "ot")) + tele_by_src.get("windows_eventlog", 0) + tele_by_src.get("edr", 0) + tele_by_src.get("autoruns", 0)
     identity_net_cnt = sum(1 for a in asset_rows if a["category"] in ("identity", "remote", "network") and not a["id"].startswith("gcp-")) + tele_by_src.get("netconn", 0) + tele_by_src.get("socket_inventory", 0) + tele_by_src.get("auth", 0)
-    src_sum = max(1, cloud_cnt + endpoint_cnt + identity_net_cnt)
-    cloud_pct = round((cloud_cnt / src_sum) * 100)
-    endpoint_pct = round((endpoint_cnt / src_sum) * 100)
-    identity_pct = max(1, 100 - cloud_pct - endpoint_pct)
+    cloud_pct, endpoint_pct, identity_pct = _source_percentages(cloud_cnt, endpoint_cnt, identity_net_cnt)
 
-    # Dual spline trend series (6 windows)
-    base_low = max(12, tele_total // 6)
-    base_high = max(4, (sev_counts["critical"] + sev_counts["high"]) * 6)
-    trends = [
-        {"window": "T-50m", "lower": round(base_low * 0.78), "higher": round(base_high * 0.55)},
-        {"window": "T-40m", "lower": round(base_low * 0.94), "higher": round(base_high * 0.72)},
-        {"window": "T-30m", "lower": round(base_low * 0.83), "higher": round(base_high * 0.90)},
-        {"window": "T-20m", "lower": round(base_low * 1.12), "higher": round(base_high * 1.28)},
-        {"window": "T-10m", "lower": round(base_low * 0.96), "higher": round(base_high * 0.85)},
-        {"window": "Now",   "lower": round(base_low * 1.04), "higher": round(base_high * (1.35 if live_det else 0.68))},
-    ]
-
-    # Geo heatmap hotspots
-    geo_spots = []
-    for reg in cls["by_region"]:
-        level = "higher" if reg["max_risk"] >= 75 or reg["threats"] >= 3 else "mid" if reg["max_risk"] >= 55 else "lower" if reg["assets"] >= 3 else "limited"
-        geo_spots.append({**reg, "intensity": level})
+    trends = [{"window": f"T-{minutes}m" if minutes else "Now", "lower": 0, "higher": 0}
+              for minutes in range(50, -1, -10)] if recent_alerts else []
+    for timestamp, severity in recent_alerts:
+        index = min(5, int((timestamp - trend_start).total_seconds() // 600))
+        band = "higher" if severity in ("high", "critical") else "lower"
+        trends[index][band] += 1
 
     return {
         "kpis": {
@@ -830,19 +946,31 @@ async def soc_executive() -> dict[str, Any]:
             "assets_total": cls["total"],
             "gcp_assets": len(gcp_assets),
             "telemetry_events": tele_total,
-            "active_incidents": len(live_det) + len(open_alerts) + len(open_vulns),
+            "active_incidents": sum(sev_counts.values()),
             "critical_high": sev_counts["critical"] + sev_counts["high"],
             "assigned_managed": cls.get("known_managed", 0),
             "unassigned_shadow": cls["total"] - cls.get("known_managed", 0),
             "closure_rate_pct": closure_pct,
+            "closure_item_count": total_items,
             "mttd_s": avg_mttd_s,
+            "mttd_sample_count": len(mttd_vals),
             "mttr_s": avg_mttr_s,
+            "mttr_sample_count": len(mttr_vals),
             "pending_approvals": pending_approvals,
         },
         "by_type": by_type,
         "by_severity": sev_counts,
-        "investigation_table": inv_rows[:10],
-        "geo_heatmap": geo_spots,
+        "investigation_table": sorted(inv_rows, key=lambda row: (
+            row["status"].lower() in ("closed", "contained", "false_positive"),
+            {"critical": 0, "high": 1, "medium": 2, "low": 3}.get(row["severity"], 4)
+        ))[:10],
+        "open_exposure_count": len(open_vulns),
+        "priority_exposures": [
+            {"id": v["id"], "title": v["title"], "asset_id": v["asset_id"],
+             "hostname": nodes_map.get(v["asset_id"], {}).get("hostname", v["asset_id"]),
+             "cvss": v["cvss"], "known_exploited": v["known_exploited"]}
+            for v in sorted(open_vulns, key=lambda item: (not item["known_exploited"], -item["cvss"], item["id"]))[:4]
+        ],
         "top_entities": cls["top_risk_entities"],
         "source_distribution": {
             "cloud_pct": cloud_pct,
@@ -863,8 +991,11 @@ async def soc_executive() -> dict[str, Any]:
 
 # ----------------------------------------------------------------------------- evidence, audit, settings, demo
 @app.get("/api/evidence")
-def evidence(mission_id: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+def evidence(mission_id: str | None = None, limit: int = 500,
+             evidence_id: str | None = Query(None, max_length=100)) -> list[dict[str, Any]]:
     filters = [Evidence.mission_id == mission_id] if mission_id else []
+    if evidence_id is not None:
+        filters.append(Evidence.id == evidence_id)
     return rows(Evidence, *filters, order=Evidence.ts.desc(), limit=limit)
 
 
@@ -880,9 +1011,20 @@ def audit(mission_id: str | None = None, kind: str | None = None, q: str | None 
     return rows(AuditEvent, *filters, order=AuditEvent.id.desc(), limit=limit)
 
 
+def _effective_settings() -> dict[str, Any]:
+    values = all_settings()
+    if LIVE and not settings.legacy_host_writes:
+        values["auto_response"] = False
+    if access.production:
+        for key in ("simulation_speed", "demo_autopilot", "autopilot_delay_s", "sandbox_mode"):
+            values.pop(key, None)
+    return values
+
+
 @app.get("/api/settings")
 def get_settings() -> dict[str, Any]:
-    return {"settings": all_settings(), "llm": llm.provider_status(), "sandbox_mode": "live-host" if LIVE else sandbox.mode}
+    return {"settings": _effective_settings(), "legacy_host_writes": LIVE and settings.legacy_host_writes,
+            "llm": llm.provider_status(), "sandbox_mode": "live-host" if LIVE else sandbox.mode}
 
 
 class SettingsBody(BaseModel):
@@ -895,11 +1037,19 @@ class SettingsBody(BaseModel):
 
 @app.post("/api/settings")
 def update_settings(body: SettingsBody) -> dict[str, Any]:
+    if body.llm_mode is not None and llm.managed():
+        raise HTTPException(409, "LLM mode is managed through Integrations")
+    if access.production and (body.llm_mode not in (None, "offline") or body.auto_response
+                              or body.demo_autopilot is not None or body.autopilot_delay_s is not None
+                              or body.simulation_speed is not None):
+        raise HTTPException(403, "This setting is unavailable in production")
+    if LIVE and body.auto_response:
+        _require_legacy_host_writes()
     for k, v in body.model_dump(exclude_none=True).items():
         if k == "llm_mode" and v not in ("auto", "claude", "ollama", "offline"):
             raise HTTPException(400, "llm_mode must be auto|claude|ollama|offline")
         set_setting(k, v)
-    bus.publish("settings", all_settings())
+    bus.publish("settings", _effective_settings())
     return get_settings()
 
 
@@ -911,8 +1061,7 @@ async def demo_reset(full: bool = True) -> dict[str, Any]:
         await asyncio.to_thread(mgr.cancel, act.id, "demo reset")
     RUNTIMES.clear()
     if LIVE:
-        from .host import emulation, sync
-        await asyncio.to_thread(emulation.cleanup)
+        from .host import sync
         res = await asyncio.to_thread(sync.full_sync, True, full)
         policy.set_baseline()
         bus.publish("reset", {"reason": "environment_reset", "full": full})
@@ -926,7 +1075,7 @@ async def demo_reset(full: bool = True) -> dict[str, Any]:
 # ----------------------------------------------------------------------------- live host
 @app.get("/api/host/overview")
 def host_overview() -> dict[str, Any]:
-    from .host import detect, emulation, monitor, probe, sync, workload
+    from .host import detect, emulation, monitor, probe, sync
     ident = probe.host_identity()
     p = sync.posture()
     d = p.get("defender") or {}
@@ -955,9 +1104,9 @@ def host_overview() -> dict[str, Any]:
                     "by_severity": {"critical": sum(1 for v in open_v if v["cvss"] >= 9), "high": sum(1 for v in open_v if 7 <= v["cvss"] < 9),
                                     "medium": sum(1 for v in open_v if 4 <= v["cvss"] < 7), "low": sum(1 for v in open_v if v["cvss"] < 4)},
                     "top": open_v[:6]},
-        "detections": mon["findings"], "monitor": {k: mon[k] for k in ("running", "last_tick", "ticks", "auto_response", "triggered", "pending_since")},
-        "alerts": alerts, "workload": {**workload.health(), "url": workload.url("/"), "config": workload.config_state()},
-        "emulation": emulation.status(), "watchlist": detect.ioc_watchlist(), "missions": missions, "active_mission": act.id if act else None,
+        "detections": mon["findings"], "monitor": {k: mon[k] for k in ("running", "last_tick", "ticks", "auto_response", "legacy_host_writes", "triggered", "pending_since")},
+        "alerts": alerts, "workload": _workload_observation(),
+        "emulation": emulation.status() if settings.legacy_host_writes else {"enabled": False, "running": False}, "watchlist": detect.ioc_watchlist(), "missions": missions, "active_mission": act.id if act else None,
     }
 
 
@@ -980,9 +1129,22 @@ def host_connections() -> dict[str, Any]:
     return {"listeners": probe.listeners(socks, procs), "connections": rows_}
 
 
+def _workload_observation() -> dict[str, Any]:
+    if not LIVE or not settings.legacy_host_writes:
+        return {"enabled": False}
+    from .host import workload
+    return {**workload.health(), "enabled": True, "url": workload.url("/"), "config": workload.config_state()}
+
+
 @app.get("/api/host/workload")
 def host_workload() -> dict[str, Any]:
+    if not LIVE or not settings.legacy_host_writes:
+        return {"enabled": False, "quarantine": []}
     from .host import workload
+    if not (workload.BASE / "manifest.json").exists():
+        return {"health": workload.health(), "url": workload.url("/"), "config": workload.config_state(),
+                "fim": workload.fim_diff(), "baseline": {}, "baseline_verification": {"ok": False},
+                "quarantine": []}
     return {"health": workload.health(), "url": workload.url("/"), "config": workload.config_state(), "fim": workload.fim_diff(),
             "baseline": {k: v for k, v in workload.baseline_info().items()}, "baseline_verification": workload.verify_baseline(),
             "quarantine": workload.quarantine_records()[-50:]}
@@ -990,6 +1152,8 @@ def host_workload() -> dict[str, Any]:
 
 @app.post("/api/host/sync")
 async def host_sync() -> dict[str, Any]:
+    if not LIVE:
+        raise HTTPException(403, "Host sync requires live observation mode")
     from .host import sync
     res = await asyncio.to_thread(sync.full_sync, False, False)
     return res
@@ -1036,6 +1200,8 @@ async def host_classification() -> dict[str, Any]:
 
 @app.get("/api/emulation")
 def emulation_status() -> dict[str, Any]:
+    if not LIVE or not settings.legacy_host_writes:
+        return {"enabled": False, "running": False}
     from .host import emulation
     return emulation.status()
 
@@ -1046,6 +1212,7 @@ class EmulationBody(BaseModel):
 
 @app.post("/api/emulation/start")
 def emulation_start(body: EmulationBody) -> dict[str, Any]:
+    _require_legacy_host_writes()
     from .host import emulation
     try:
         return emulation.start(body.pace_s)
@@ -1055,21 +1222,50 @@ def emulation_start(body: EmulationBody) -> dict[str, Any]:
 
 @app.post("/api/emulation/cleanup")
 async def emulation_cleanup() -> dict[str, Any]:
+    _require_legacy_host_writes()
     from .host import emulation
     return await asyncio.to_thread(emulation.cleanup)
 
 
 @app.websocket("/ws")
 async def ws(websocket: WebSocket) -> None:
+    if not _allow_browser_origin(websocket):
+        await websocket.close(code=1008)
+        return
+    if not access.production and not _development_client(websocket):
+        await websocket.close(code=1008)
+        return
+    user = await asyncio.to_thread(access.authenticate, websocket) if access.production else None
+    if access.production and (not user or (not websocket.headers.get("origin") and not websocket.headers.get("authorization"))):
+        await websocket.close(code=1008)
+        return
     await bus.connect(websocket)
     try:
         await websocket.send_text(json.dumps({"topic": "hello", "data": {"llm": llm.provider_status()["active"],
                                                                           "sandbox": "live-host" if LIVE else sandbox.mode}}))
         while True:
-            msg = await websocket.receive_text()
+            try:
+                msg = await asyncio.wait_for(websocket.receive_text(), timeout=15)
+            except asyncio.TimeoutError:
+                msg = ""
+            if access.production and await asyncio.to_thread(access.authenticate, websocket) != user:
+                await websocket.close(code=1008)
+                break
             if msg == "ping":
                 await websocket.send_text(json.dumps({"topic": "pong"}))
     except WebSocketDisconnect:
         pass
     finally:
         bus.disconnect(websocket)
+
+
+app.include_router(access_router)
+app.include_router(identity.router)
+app.include_router(workspace_users.router)
+app.include_router(feed_router)
+app.include_router(mailer.router)
+app.include_router(inventory_feeds.router)
+app.include_router(fix_reviews.router)
+app.include_router(llm_router)
+app.include_router(defence_router)
+app.include_router(command_router)

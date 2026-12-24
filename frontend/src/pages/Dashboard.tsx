@@ -1,5 +1,6 @@
+import { usePermissions } from '@/lib/session'
 import {
-  ArrowRight, Bot, CheckCircle2, Clock, Cloud, Crosshair, Download, Gauge, Home, Loader2,
+  ArrowRight, Bot, CheckCircle2, Clock, Cloud, Crosshair, Download, Gauge, ArrowUpRight, Loader2,
   Radar, RefreshCw, Sparkles, Trash2, Workflow, Zap,
 } from 'lucide-react'
 import * as React from 'react'
@@ -7,7 +8,7 @@ import { useNavigate } from 'react-router-dom'
 import { AssetDrawer } from '@/components/AssetDrawer'
 import { LiveChart, type Series } from '@/components/charts/LiveChart'
 import {
-  GeoThreatHeatmap, IncidentTrendsSpline, SeverityAndTypePanel, SourceDistributionDonut, TopEntitiesCapsuleChart,
+  IncidentTrendsSpline, SeverityAndTypePanel, SourceDistributionDonut, TopEntitiesCapsuleChart,
 } from '@/components/charts/SentinelVisuals'
 import { SeverityBadge, StatusBadge } from '@/components/domain'
 import { Badge } from '@/components/ui/badge'
@@ -46,6 +47,7 @@ function fmtCompact(n: number): string {
 }
 
 export default function Dashboard() {
+  const {production,operate}=usePermissions()
   const nav = useNavigate()
   const { mission } = useMission()
   const stages = useLive((s) => s.stages)
@@ -68,7 +70,7 @@ export default function Dashboard() {
   if (!d) {
     return (
       <div className="space-y-4" data-testid="dashboard">
-        <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid gap-3 md:grid-cols-3 2xl:grid-cols-6">
           {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-24" />)}
         </div>
         <div className="grid gap-4 xl:grid-cols-3">
@@ -105,39 +107,17 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-4" data-testid="dashboard">
-      {/* Sentinel Top Sub-Header & Domain Navigation Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-ink-750/90 bg-[#121522]/95 px-4 py-2.5 shadow-sm">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-accent/15 text-accent border border-accent/30">
-            <Home className="size-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-[15px] font-bold tracking-tight text-ink-100">
-                SOC Overview / Sentinel Dashboard
-              </h1>
-              <span className="hidden text-[11px] text-ink-400 sm:inline">· Executive Security Dashboard</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-ink-400">
-              <span>Scope: <strong className="text-ink-200">{k.gcp_assets} GCP Cloud CIs</strong> + <strong className="text-ink-200">{k.assets_total - k.gcp_assets} Workspace CIs</strong></span>
-              <span>·</span>
-              <span>Auto-Refresh: 3s Live Stream</span>
-              {d.gcp?.projects?.[0] && (
-                <>
-                  <span>·</span>
-                  <span className="font-mono text-violet">{d.gcp.projects[0]}</span>
-                </>
-              )}
-            </div>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-2">
+        <div>
+          <h1 className="text-3xl font-medium tracking-tight">Security <span className="text-white/55">diagnostics</span></h1>
+          <p className="mt-1 text-sm text-ink-300">{k.assets_total} assets · {k.gcp_assets} on Google Cloud</p>
         </div>
-
         <div className="flex flex-wrap items-center gap-1.5">
           {([
-            ['overview', 'SOC Overview'],
+            ['overview', 'Overview'],
             ['endpoint', 'Endpoint Security'],
-            ['cloud', 'Cloud & GCP Mgmt'],
-            ['attack_ci', 'Attack CI Paths'],
+            ['cloud', 'Google Cloud'],
+            ['attack_ci', 'Attack paths'],
             ['agents', 'Adaptive Agents'],
           ] as [DomainTab, string][]).map(([id, label]) => (
             <button
@@ -145,7 +125,7 @@ export default function Dashboard() {
               type="button"
               onClick={() => setTab(id)}
               className={cn(
-                'cursor-pointer rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-all',
+                'cursor-pointer rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-all',
                 tab === id
                   ? 'bg-accent/20 text-ink-100 border border-accent/40 shadow-[0_0_12px_rgba(139,92,246,0.2)]'
                   : 'text-ink-300 hover:bg-ink-800 hover:text-ink-100',
@@ -154,7 +134,7 @@ export default function Dashboard() {
               {label}
             </button>
           ))}
-          {d.gcp?.enabled && (
+          {operate && d.gcp?.enabled && (
             <Button size="sm" variant="outline" disabled={syncingGcp} onClick={handleGcpSync} className="ml-1 h-7 text-[11px]">
               <RefreshCw className={cn('size-3', syncingGcp && 'animate-spin')} />
               {syncingGcp ? 'Syncing…' : 'Sync GCP'}
@@ -174,7 +154,7 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* 9-Stage Autonomous Cyber Defense Lifecycle Bar */}
+      {!production && (
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink-800 bg-ink-900/75 px-3.5 py-2">
         <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-accent">
           <Workflow className="size-3.5" />
@@ -189,7 +169,7 @@ export default function Dashboard() {
               <React.Fragment key={st.key}>
                 <button
                   type="button"
-                  onClick={() => nav('/mission')}
+                  onClick={() => nav(production?'/evidence':'/mission')}
                   className={cn(
                     'cursor-pointer rounded-md border px-2 py-0.5 font-medium transition-colors',
                     active
@@ -212,65 +192,68 @@ export default function Dashboard() {
         </div>
       </div>
 
+      )}
       {/*Row 1: 6 Executive Sentinel KPI Cards */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-6">
         <SentinelKpi
-          title="Total Monitored Telemetry"
-          sub="(GCP + Workspace Stream)"
-          value={fmtCompact(k.total_monitored)}
-          delta={`${k.assets_total} CIs`}
-          trend="down-good"
+          title="Telemetry events"
+          sub="Collected records"
+          value={fmtCompact(k.telemetry_events)}
+          delta={`${k.assets_total} assets`}
           onClick={() => nav('/assets')}
         />
         <SentinelKpi
-          title="Active Findings & Alerts"
-          sub="(Cloud + Host Posture)"
+          title="Active findings"
+          sub="Open records"
           value={k.active_incidents.toLocaleString()}
           delta={`${k.critical_high} crit/high`}
-          trend={k.critical_high > 0 ? 'up-risk' : 'down-good'}
           onClick={() => nav('/threats')}
         />
         {/* Split Assigned/Managed vs Unassigned/Shadow Card matching reference */}
-        <div
+        <button
           onClick={() => nav('/assets')}
-          className="cursor-pointer rounded-xl border border-ink-750/90 bg-[#151826] px-4 py-3 transition-colors hover:border-ink-600"
+          className="min-w-0 cursor-pointer rounded-[18px] bg-white/5 px-4 py-4 text-left transition-colors hover:bg-white/10"
         >
-          <div className="text-[11.5px] font-semibold text-ink-200">CI Governance Status</div>
+          <div className="text-[13px] font-semibold text-ink-200">Asset management</div>
           <div className="mt-2 grid grid-cols-2 items-end divide-x divide-ink-700/80">
             <div className="pr-2">
               <div className="text-[10px] font-semibold text-ok">Managed</div>
-              <div className="mt-0.5 font-mono text-2xl font-bold text-ink-100 tabular-nums">{k.assigned_managed}</div>
+              <div className="mt-0.5 text-2xl font-semibold text-ink-100 tabular-nums">{k.assigned_managed}</div>
             </div>
             <div className="pl-3">
               <div className="text-[10px] font-semibold text-crit">Shadow / Gap</div>
-              <div className="mt-0.5 font-mono text-2xl font-bold text-ink-100 tabular-nums">{k.unassigned_shadow}</div>
+              <div className="mt-0.5 text-2xl font-semibold text-ink-100 tabular-nums">{k.unassigned_shadow}</div>
             </div>
           </div>
-        </div>
+        </button>
         <SentinelKpi
-          title="Telemetry Parse & Closure"
-          sub="Autonomous Coverage (%)"
-          value={`${Math.round(adap.telemetry_parse_coverage)}%`}
-          delta={`+${adap.generated_specialists_active} agents`}
-          trend="down-good"
+          title="Telemetry parsing"
+          sub="Parsed telemetry records"
+          value={k.telemetry_events ? `${Math.round(adap.telemetry_parse_coverage)}%` : "—"}
+          delta={`${adap.unparsed_events} unparsed`}
           onClick={() => nav('/agents')}
         />
+        {production ? <>
+          <SentinelKpi title="Pending approvals" sub="Awaiting review" value={String(k.pending_approvals)}
+            delta="Review →" onClick={()=>nav('/approvals')}/>
+          <SentinelKpi title="Open exposures" sub="Tracked findings" value={String(d.open_exposure_count)}
+            delta="Inspect →" onClick={()=>nav('/vulnerabilities')}/>
+        </>:<>
         <SentinelKpi
-          title="MTTD (Mean Time to Detect)"
-          sub="vs 1,305h industry avg"
-          value={fmtSecs(k.mttd_s)}
-          delta="-99.8%"
-          trend="down-good"
-          onClick={() => nav('/mission')}
+          title="Mean time to detect"
+          sub="Recent live missions"
+          value={k.mttd_s == null ? 'Unknown' : fmtSecs(k.mttd_s)}
+          delta={`${k.mttd_sample_count} measured`}
+          onClick={() => nav(production?'/evidence':'/mission')}
         />
         <SentinelKpi
-          title="MTTR (Mean Time to Resolve)"
-          sub="15m Cyber Recovery SLA"
-          value={fmtSecs(k.mttr_s)}
-          delta="SLA PASS"
-          trend="down-good"
+          title="Mean time to recover"
+          sub="Recent live missions"
+          value={k.mttr_s == null ? 'Unknown' : fmtSecs(k.mttr_s)}
+          delta={`${k.mttr_sample_count} measured`}
           onClick={() => nav('/recovery')}
         />
+        </>}
       </div>
 
       {/* Domain Quick-View Switcher when non-overview tab is clicked */}
@@ -283,63 +266,51 @@ export default function Dashboard() {
         <>
           <div className="grid gap-4 xl:grid-cols-12">
             {/* Left: Findings by Type & Severity + Active Donut */}
-            <Card className="xl:col-span-5 bg-[#151826] border-ink-750/90">
+            <Card className="xl:col-span-5 bg-[#171717] border-ink-750/90">
               <CardBody className="p-4">
                 <SeverityAndTypePanel byType={d.by_type} bySeverity={d.by_severity} />
               </CardBody>
             </Card>
 
-            {/* Center: Incident & CI Investigation Status Table */}
-            <Card className="xl:col-span-4 bg-[#151826] border-ink-750/90 flex flex-col">
+            {/* Center: Investigations Table */}
+            <Card className="xl:col-span-4 bg-[#171717] border-ink-750/90 flex flex-col">
               <CardHeader
-                title="Incident & CI Investigation Status"
-                subtitle="Live triage across GCP Cloud, Host & Workload CIs"
+                title="Investigations"
+                subtitle="Recent alerts and active findings"
                 actions={<button className="text-[11px] text-accent hover:underline" onClick={() => nav('/threats')}>All →</button>}
               />
-              <div className="flex-1 overflow-x-auto px-3 pb-3 pt-2">
-                <table className="w-full text-left text-[11.5px]">
-                  <thead>
-                    <tr className="rounded-md bg-[#232846] text-ink-200">
-                      <th className="rounded-l-md px-2.5 py-1.5 font-semibold">Entity / CI</th>
-                      <th className="px-2 py-1.5 font-semibold">Severity</th>
-                      <th className="px-2 py-1.5 font-semibold">Status</th>
-                      <th className="px-2 py-1.5 font-semibold">Agent</th>
-                      <th className="rounded-r-md px-2 py-1.5 text-right font-semibold">Metric</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-ink-800/80">
-                    {d.investigation_table.slice(0, 7).map((row: any, idx: number) => {
-                      const sevTone =
-                        row.severity === 'critical' ? 'text-crit font-semibold'
-                          : row.severity === 'high' ? 'text-high font-semibold'
-                            : row.severity === 'medium' ? 'text-warn font-medium'
-                              : 'text-ok'
-                      return (
-                        <tr
-                          key={`${row.id}-${idx}`}
-                          onClick={() => row.asset_id && setSelAsset(row.asset_id)}
-                          className="cursor-pointer transition-colors hover:bg-ink-800/60"
-                        >
-                          <td className="max-w-[130px] truncate px-2.5 py-2 font-mono text-[11px] text-ink-100" title={row.title}>
-                            {String(row.entity).replace(/^gcp-vm-.*?-/, '')}
-                          </td>
-                          <td className={cn('px-2 py-2 capitalize', sevTone)}>{row.severity}</td>
-                          <td className="px-2 py-2 text-ink-300 truncate max-w-[92px]">{row.status}</td>
-                          <td className="px-2 py-2 font-mono text-[10.5px] text-ink-400 truncate max-w-[105px]">{row.assignment}</td>
-                          <td className="px-2 py-2 text-right font-mono text-[10.5px] text-ink-300">{row.age}</td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
+              <div className="divide-y divide-white/5 px-4 pb-3">
+                {d.investigation_table.slice(0,5).map((row: {id:string; kind:string; title:string; entity:string; severity:string; status:string})=>
+                  <button key={row.kind+row.id} className="flex w-full items-center gap-3 rounded-lg px-1 py-3 text-left hover:bg-white/5"
+                    onClick={()=>nav((row.kind==='finding'?'/vulnerabilities':'/threats')+'?id='+encodeURIComponent(row.id))}>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium" title={row.title}>{row.title}</span>
+                      <span className="mt-1 block truncate text-xs text-ink-400">{row.entity} · {row.status}</span>
+                    </span>
+                    <span className={'severity capitalize '+row.severity}>{row.severity}</span>
+                    <ArrowUpRight className="size-4 text-ink-400"/>
+                  </button>)}
+                {!d.investigation_table.length && <p className="py-6 text-ink-300">No recent records.</p>}
               </div>
             </Card>
 
-            {/* Right: Threat & Cloud Region Geo Heatmap */}
-            <Card className="xl:col-span-3 bg-[#151826] border-ink-750/90">
-              <CardHeader title="Threat Heatmap — Geo Insights" subtitle="Real GCP zones & external socket origins" />
-              <CardBody className="p-3.5">
-                <GeoThreatHeatmap spots={d.geo_heatmap} />
+            <Card className="xl:col-span-3" data-testid="priority-exposures">
+              <CardHeader title="Exposure priorities" subtitle="Known exploits first, then CVSS score"
+                actions={<button className="text-sm text-accent hover:underline" onClick={()=>nav('/vulnerabilities')}>All {d.open_exposure_count} →</button>}/>
+              <CardBody className="grid gap-2 pt-1">
+                {d.priority_exposures?.map((item: {id:string; title:string; cvss:number; hostname:string; known_exploited:boolean})=>
+                  <button key={item.id} className="exposure-row" onClick={()=>nav('/vulnerabilities?id='+encodeURIComponent(item.id))}>
+                    <span className="exposure-score" data-urgent={item.known_exploited||item.cvss>=7}>
+                      <svg viewBox="0 0 44 44" aria-hidden><circle cx="22" cy="22" r="19" stroke="#383636"/>
+                        <circle cx="22" cy="22" r="19" pathLength="100" stroke="currentColor" strokeDasharray={item.cvss*10+' 100'}/>
+                      </svg>{item.cvss.toFixed(1)}
+                    </span>
+                    <span className="min-w-0"><strong className="line-clamp-2 text-sm font-medium">{item.title}</strong>
+                      <span className="mt-1 block truncate text-xs text-ink-300">{item.known_exploited?'Known exploit · ':''}{item.hostname}</span>
+                    </span>
+                    <ArrowUpRight className="size-4 text-ink-400"/>
+                  </button>)}
+                {d.open_exposure_count===0 && <p className="text-sm text-ink-300">No open exposure findings.</p>}
               </CardBody>
             </Card>
           </div>
@@ -347,16 +318,16 @@ export default function Dashboard() {
           {/* Row 3: 4 Signature Bottom Sentinel Panels */}
           <div className="grid gap-4 xl:grid-cols-12">
             {/* Col 1: Top 10 Entities by Risk Score */}
-            <Card className="xl:col-span-3 bg-[#151826] border-ink-750/90">
-              <CardHeader title="Top Risk Entities & CIs" subtitle="Click bar to inspect CI posture" />
+            <Card className="xl:col-span-3 bg-[#171717] border-ink-750/90">
+              <CardHeader title="Assets by risk" subtitle="Select an asset to inspect it" />
               <CardBody className="px-3.5 pb-3.5 pt-2">
                 <TopEntitiesCapsuleChart entities={d.top_entities} onSelect={setSelAsset} />
               </CardBody>
             </Card>
 
             {/* Col 2: Distribution by Source Shield Donut */}
-            <Card className="xl:col-span-3 bg-[#151826] border-ink-750/90">
-              <CardHeader title="Telemetry Distribution by Source" subtitle="Unified multi-domain coverage" />
+            <Card className="xl:col-span-3 bg-[#171717] border-ink-750/90">
+              <CardHeader title="Source distribution" subtitle="Assets and telemetry records" />
               <CardBody className="px-3.5 pb-3.5 pt-2">
                 <SourceDistributionDonut
                   cloudPct={d.source_distribution.cloud_pct}
@@ -367,34 +338,34 @@ export default function Dashboard() {
             </Card>
 
             {/* Col 3: Incident & Telemetry Trends Overtime */}
-            <Card className="xl:col-span-4 bg-[#151826] border-ink-750/90">
-              <CardHeader title="Incident & Telemetry Trends Overtime" subtitle="Baseline stream vs high-severity risk overlay" />
+            <Card className="xl:col-span-4 bg-[#171717] border-ink-750/90">
+              <CardHeader title="Recorded alerts" subtitle="Ten-minute buckets over the past hour" />
               <CardBody className="px-3.5 pb-3.5 pt-2">
-                <IncidentTrendsSpline trends={d.trends} />
+                {d.trends.length ? <IncidentTrendsSpline trends={d.trends} /> : <p className="text-sm text-ink-400">No alerts recorded in this window.</p>}
               </CardBody>
             </Card>
 
             {/* Col 4: 24/7 Autonomous Defense Guard Status Card */}
-            <Card className="xl:col-span-2 bg-[#151826] border-ink-750/90 flex flex-col justify-between">
+            <Card className="xl:col-span-2 bg-[#171717] border-ink-750/90 flex flex-col justify-between">
               <CardBody className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center">
-                <div className="relative grid size-14 place-items-center rounded-full bg-[#242847] border border-accent/40 shadow-[0_0_24px_rgba(139,92,246,0.28)]">
+                <div className="relative grid size-14 place-items-center rounded-full bg-[#292525] border border-accent/40 shadow-[0_0_24px_rgba(139,92,246,0.28)]">
                   <Clock className="size-6 text-accent" />
-                  <span className="absolute right-0.5 top-0.5 size-2.5 rounded-full bg-ok shadow-[0_0_8px_#34d399]" />
+                  {hostLive?.monitor?.running && <span className="absolute right-0.5 top-0.5 size-2.5 rounded-full bg-ok" />}
                 </div>
                 <div>
-                  <div className="text-[13.5px] font-bold text-ink-100">24/7 Autonomous Guard</div>
-                  <div className="mt-0.5 text-[11px] text-ink-300">Monday – Sunday · Continuous</div>
+                  <div className="text-[13.5px] font-bold text-ink-100">Host monitoring</div>
+                  <div className="mt-0.5 text-[11px] text-ink-300">{hostLive?.monitor?.running?'Running':hostLive?'Stopped':'Unavailable'}</div>
                   <div className="mt-0.5 font-mono text-[11px] font-semibold text-accent">
-                    Scan every {adap.scan_cadence_s}s · SLA &lt;15m
+                    Scan every {adap.scan_cadence_s}s
                   </div>
                 </div>
-                {hostLive?.monitor && (
+                {!production && hostLive?.monitor && (
                   <MonitorToggle mon={hostLive.monitor} onReload={reload} />
                 )}
-                <Button size="sm" variant="outline" className="w-full text-[11px]" disabled={synthesizing} onClick={handleSynthesize}>
+                {!production && <Button size="sm" variant="outline" className="w-full text-[11px]" disabled={synthesizing} onClick={handleSynthesize}>
                   <Sparkles className="size-3.5 text-accent" />
                   {synthesizing ? 'Synthesizing…' : 'Evolve Specialist Agent'}
-                </Button>
+                </Button>}
               </CardBody>
             </Card>
           </div>
@@ -403,16 +374,16 @@ export default function Dashboard() {
 
       {/* Live Host Telemetry + Adversary Attack Lab + Attack CI Summary Strip */}
       {hostLive && (
-        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
+        <div className={production?"grid gap-4":"grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_420px]"}>
           <div className="space-y-4 min-w-0">
-            <Card className="bg-[#151826] border-ink-750/90">
+            <Card className="bg-[#171717] border-ink-750/90">
               <CardHeader
                 title={`Live Endpoint Telemetry · ${hostLive.host.hostname}`}
                 subtitle={`${hostLive.host.os} · ${hostLive.host.primary_ip} · ${hostLive.host.cpus} vCPU · ${hostLive.host.memory_gb} GB · sampled every 1s`}
                 icon={<Radar />}
                 actions={
-                  <Badge tone={hostLive.workload.up ? 'ok' : 'crit'}>
-                    Operations Portal {hostLive.workload.up ? 'UP :8088' : 'DOWN'}
+                  hostLive.workload?.enabled !== false && <Badge tone={hostLive.workload.up ? 'ok' : 'crit'}>
+                    Operations Portal {hostLive.workload.up ? 'UP' : 'DOWN'}
                   </Badge>
                 }
               />
@@ -425,7 +396,7 @@ export default function Dashboard() {
             </Card>
 
             {/* Top Attack CI Path Preview */}
-            <Card className="bg-[#151826] border-ink-750/90">
+            <Card className="bg-[#171717] border-ink-750/90">
               <CardHeader
                 title="Attack Path Intelligence & Active CI Validation"
                 subtitle={`${ap.summary.paths_found} multi-hop paths mapped across GCP & Workspace · ${ap.summary.ci_exposed_count} CIs verified EXPOSED`}
@@ -450,12 +421,12 @@ export default function Dashboard() {
             </Card>
           </div>
 
-          <AttackLab hostLive={hostLive} onChange={reload} />
+          {!production && hostLive.emulation?.catalogue && <AttackLab hostLive={hostLive} onChange={reload} />}
         </div>
       )}
 
       {/* Active Mission Banner if running */}
-      {mission && ['running', 'awaiting_approval'].includes(mission.status) && (
+      {!production && mission && ['running', 'awaiting_approval'].includes(mission.status) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-xs">
           <div className="flex items-center gap-2">
             <Loader2 className="size-4 animate-spin text-accent" />
@@ -463,7 +434,7 @@ export default function Dashboard() {
             <StatusBadge value={mission.status} />
             <span className="text-ink-300">Current stage: {mission.stage}</span>
           </div>
-          <Button size="sm" onClick={() => nav('/mission')}>Open Mission Control →</Button>
+          <Button size="sm" onClick={() => nav(production?'/evidence':'/mission')}>Open Mission Control →</Button>
         </div>
       )}
 
@@ -477,35 +448,28 @@ function SentinelKpi({
   sub,
   value,
   delta,
-  trend,
   onClick,
 }: {
   title: string
   sub: string
   value: string
   delta: string
-  trend: 'down-good' | 'up-risk'
   onClick?: () => void
 }) {
   return (
-    <div
+    <button
       onClick={onClick}
-      className="cursor-pointer rounded-xl border border-ink-750/90 bg-[#151826] px-4 py-3 transition-colors hover:border-ink-600"
+      className="min-w-0 cursor-pointer rounded-[18px] bg-white/5 px-4 py-4 text-left transition-colors hover:bg-white/10"
     >
-      <div className="text-[11.5px] font-semibold leading-snug text-ink-200">{title}</div>
+      <div className="text-sm font-medium leading-snug text-ink-200">{title}</div>
       <div className="text-[10px] text-ink-400">{sub}</div>
-      <div className="mt-2 flex items-baseline justify-between gap-2">
-        <span className="font-mono text-2xl font-bold tracking-tight text-ink-100 tabular-nums">{value}</span>
+      <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
+        <span className="text-2xl font-semibold tracking-tight text-ink-100 tabular-nums">{value}</span>
         <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold">
           <span className="text-ink-400">{delta}</span>
-          {trend === 'down-good' ? (
-            <span className="text-ok" title="Improved / Healthy">▼</span>
-          ) : (
-            <span className="text-crit" title="Requires attention">▲</span>
-          )}
         </span>
       </div>
-    </div>
+    </button>
   )
 }
 
@@ -516,7 +480,7 @@ function MonitorToggle({ mon, onReload }: { mon: any; onReload: () => void }) {
       <span>Auto-Response</span>
       <Switch
         checked={!!mon.auto_response}
-        disabled={busy}
+        disabled={busy || !mon.legacy_host_writes}
         aria-label="Autonomous response"
         onCheckedChange={async (v) => {
           setBusy(true)
@@ -533,15 +497,16 @@ function MonitorToggle({ mon, onReload }: { mon: any; onReload: () => void }) {
 }
 
 function CloudQuickView({ d, onSelect, onSync, syncing }: { d: any; onSelect: (id: string) => void; onSync: () => void; syncing: boolean }) {
+  const {operate}=usePermissions()
   const cls = d.classification
   return (
-    <Card className="border-accent/30 bg-[#151826]">
+    <Card className="border-accent/30 bg-[#171717]">
       <CardHeader
         title={`Google Cloud Asset Classification · ${d.gcp?.projects?.join(', ') || 'GCP'}`}
         subtitle={`Read-only inventory (${d.kpis.gcp_assets} cloud CIs) classified across the 2×2 Governance Matrix`}
         icon={<Cloud />}
         actions={
-          <Button size="sm" variant="outline" disabled={syncing} onClick={onSync}>
+          operate && d.gcp?.enabled && <Button size="sm" variant="outline" disabled={syncing} onClick={onSync}>
             <RefreshCw className={cn('size-3.5', syncing && 'animate-spin')} />Sync GCP Now
           </Button>
         }
@@ -555,7 +520,7 @@ function CloudQuickView({ d, onSelect, onSync, syncing }: { d: any; onSelect: (i
         ].map((b) => (
           <div key={b.label} className="rounded-lg border border-ink-750 bg-ink-900/60 p-3">
             <div className="text-[11px] font-semibold text-ink-300">{b.label}</div>
-            <div className={cn('mt-1 font-mono text-2xl font-bold', b.tone)}>{b.val}</div>
+            <div className={cn('mt-1 text-2xl font-semibold', b.tone)}>{b.val}</div>
             <div className="mt-0.5 text-[11px] text-ink-400">{b.desc}</div>
           </div>
         ))}
@@ -578,7 +543,7 @@ function CloudQuickView({ d, onSelect, onSync, syncing }: { d: any; onSelect: (i
 
 function AttackCiQuickView({ ap, onSelect, onOpenGraph }: { ap: any; onSelect: (id: string) => void; onOpenGraph: () => void }) {
   return (
-    <Card className="border-crit/30 bg-[#151826]">
+    <Card className="border-crit/30 bg-[#171717]">
       <CardHeader
         title="Attack Path Intelligence & Active CI Validation"
         subtitle="Multi-hop kill-chain prediction, chokepoint leverage scoring, and non-destructive CI checks"
@@ -630,18 +595,19 @@ function AdaptiveAgentsQuickView({
   busy: boolean
   onOpenAgents: () => void
 }) {
+  const {production}=usePermissions()
   return (
-    <Card className="border-violet/40 bg-[#151826]">
+    <Card className="border-violet/40 bg-[#171717]">
       <CardHeader
-        title="Self-Adaptive Multi-Agent Controller & Recursive Agent Factory"
+        title="Agent coverage"
         subtitle={`${adap.core_agents_active} active specialist agents · ${adap.generated_specialists_active} factory-synthesized agents · parse coverage ${adap.telemetry_parse_coverage}%`}
         icon={<Bot />}
         actions={
           <div className="flex items-center gap-2">
-            <Button size="sm" disabled={busy} onClick={onSynthesize}>
+            {!production && <Button size="sm" disabled={busy} onClick={onSynthesize}>
               <Sparkles className="size-3.5" />
               {busy ? 'Synthesizing & Sandbox Testing…' : 'Synthesize Specialist Agent'}
-            </Button>
+            </Button>}
             <Button size="sm" variant="ghost" onClick={onOpenAgents}>Agent Studio →</Button>
           </div>
         }
@@ -659,7 +625,7 @@ function AdaptiveAgentsQuickView({
               {adap.capability_gaps.map((g: any) => <li key={g.id}>• {g.title} → <span className="font-mono">{g.recommended_agent}</span></li>)}
             </ul>
           ) : (
-            <div className="mt-1 flex items-center gap-1.5 text-ok"><CheckCircle2 className="size-4" />100% telemetry & schema gaps covered</div>
+            <div className="mt-1 flex items-center gap-1.5 text-ok"><CheckCircle2 className="size-4" />No capability gaps reported</div>
           )}
         </div>
         <div className="rounded-lg border border-ink-750 bg-ink-900/60 p-3 text-xs">
@@ -667,7 +633,7 @@ function AdaptiveAgentsQuickView({
           <div className="mt-1 flex flex-wrap gap-1.5">
             {adap.generated_names.length ? adap.generated_names.map((n: string) => (
               <Badge key={n} tone="ok">{n}</Badge>
-            )) : <span className="text-ink-400">Click Synthesize or run a sweep to generate</span>}
+            )) : <span className="text-ink-400">No active specialists reported</span>}
           </div>
         </div>
       </CardBody>
@@ -696,7 +662,7 @@ function AttackLab({ hostLive, onChange }: { hostLive: any; onChange: () => void
     }
   }
   return (
-    <Card className="border-crit/25 bg-[#151826]">
+    <Card className="border-crit/25 bg-[#171717]">
       <CardHeader
         title="Attack Lab · Workspace Adversary Emulation"
         subtitle="Runs a safe, reversible 7-stage attack chain on this workspace for autonomous validation"

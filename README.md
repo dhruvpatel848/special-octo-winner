@@ -1,12 +1,34 @@
-# Aegis: Self-Evolving Autonomous Cyber Defense Platform
+# Emberwatch Cyber Defense
 
-An agentic cyber defense platform that **defends the machine it runs on**. One LangGraph workflow drives
-plan → host discovery → behavioural detection → impact → policy → human approval → containment → hardening →
-trusted recovery → authorised restart → independent assurance → learn & evolve. Every number on screen
-comes from this machine: psutil, the Windows registry, CIM/PowerShell, the routing/ARP tables and the
-protected workload's own logs. Nothing is pre-scripted or synthetic.
+**Install the single-node observation service** with the [deployment guide](DEPLOYMENT.md). The local development workflows below are for isolated testing.
+
+Emberwatch includes a read-only GCP Fleet exposure workflow, a policy-controlled defence sandbox, and the legacy local host and synthetic mission workflows. See the [approved strategy](AUTONOMOUS_DEFENCE_STRATEGY.md) for pilot scope and release criteria.
+
+The home route shows the scoped **Defence command**, with observation freshness, risk, activity, system health and an interactive environment twin. Use **Mission lab** to run the legacy synthetic scenarios, or **Diagnostics** for the earlier dashboard. The [autonomous-first product review](AUTONOMOUS_DEFENCE_REVIEW.md) records the board's decisions and release boundaries.
+
+## Defence workspace
+
+The **Defence** page at `/defence` runs against one explicitly enabled synthetic resource. A requester proposes a correction, an approver authorizes the exact target revision, and an operator can stop or resume execution. The worker records durable operation states and verifies public access and private health through fresh readback from the sandbox provider. A failed correction holds the scope for operator review. A failed recovery can restore the previous private-route setting while keeping public access closed.
+
+Set `DEFENCE_SANDBOX=1` before starting the backend, and configure separate randomly generated bearer tokens via `DEFENCE_REQUESTER_TOKEN`, `DEFENCE_APPROVER_TOKEN`, and `DEFENCE_OPERATOR_TOKEN`. An optional `DEFENCE_VIEWER_TOKEN` provides read-only access. Each token must be distinct and at least 32 printable ASCII characters, with no whitespace. In PowerShell, this example sets fresh process-scoped tokens without writing them to the repository.
+
+```powershell
+$env:DEFENCE_SANDBOX = '1'
+$env:DEFENCE_REQUESTER_TOKEN = python -c 'import secrets; print(secrets.token_urlsafe(32))'
+$env:DEFENCE_APPROVER_TOKEN = python -c 'import secrets; print(secrets.token_urlsafe(32))'
+$env:DEFENCE_OPERATOR_TOKEN = python -c 'import secrets; print(secrets.token_urlsafe(32))'
+```
+
+- The default `DEFENCE_SANDBOX_PROFILE=exposure` starts with an exposed, healthy resource. `DEFENCE_SANDBOX_PROFILE=recovery` starts with a closed public path and an unavailable private route. Profiles seed a fresh `DEFENCE_DIR`; use a new directory to run a different profile.
+- `DEFENCE_PREAUTHORIZED_ACTIONS=close_public_access,recover_private_service` explicitly arms the selected sandbox classes. An eligible action then runs and verifies automatically. Without preauthorization, actions require a separate approver. When the new setting is absent, `DEFENCE_AUTO_SANDBOX=1` continues to authorize exposure correction only.
+- The authenticated sandbox console and overview report worker health separately from execution state. After connecting to the sandbox console, return to the overview through the navigation to see its policy and latest readback.
+- The default ledger uses SQLite. `DEFENCE_LEDGER_DSN` can point at an isolated PostgreSQL database for the same sandbox execution protocol. Keep its ledger and the `DEFENCE_DIR` provider state together. The ledger rejects a different provider identity on startup. The application's browser tokens are sandbox credentials.
+- The audit trail is accessible through `GET /api/defence/audit` with a role token. Use the returned `next` value as `before` for the next page.
+- Fleet's **Exposure evidence** view works independently with enrolled read-only infrastructure. Its findings report candidate observations, stale data and recurrence. See the [Fleet setup](backend/GCP_FLEET.md) for optional authenticated Cloud Asset Inventory event hints.
 
 ## Live host mode (default, `DATA_SOURCE=live`)
+
+Live host mode defaults to observation. The legacy local write demo requires explicit `ENABLE_LEGACY_HOST_WRITES=1` and loopback hosts and browser origins. Live missions can report specialist capability gaps. Promotion of live specialist and tuning changes stays outside the legacy workflow.
 
 | Piece | What is real |
 |---|---|
@@ -15,11 +37,11 @@ protected workload's own logs. Nothing is pre-scripted or synthetic.
 | Posture | real findings, such as RDP/SMB/WinRM listening on all interfaces, Defender tamper protection off, or update age |
 | Protected workload | *Operations Portal*: a real web app process on `127.0.0.1:8088` with a golden, hash-verified baseline |
 | Detection | 10 behavioural rules (HD-001..HD-010): user-writable executables with network activity, C2-port listeners, beaconing, Run-key persistence, web-root integrity, web shells, password spraying, compromise via a valid account, outage, learned IOCs |
-| Autonomy | a host monitor scans every 3 s, correlates findings over a quiet window and **launches a mission by itself** |
-| Response | kill the process tree, remove the HKCU autorun, quarantine files (moved and hashed, never deleted), rotate the credential and enable lockout, restore from the verified baseline, restart and health-check the workload |
+| Autonomy | the host monitor observes changes continuously and can launch a local demo mission when legacy host writes and automatic response are enabled |
+| Response | the opt-in local demo can contain processes and persistence, quarantine files, harden the demo credential, restore the verified baseline and check workload health |
 | Safety | policies HP-001..HP-011: never touch OS-critical or platform processes, **process termination needs human approval**, evidence threshold, scoped quarantine, firewall/HKLM actions become recommendations when not elevated |
 | Assurance | an independent re-scan (processes, C2 traffic, listeners, persistence, file hashes, HTTP health, credential test, quarantine hashes, policy fingerprint) |
-| Evolution | confirmed IOCs become a new version of `learned-ioc-detector`; a repeat attack is flagged immediately (HD-010) |
+| Evolution | live missions identify capability gaps and record outcomes for review |
 
 ### Attack lab (adversary emulation)
 
@@ -51,7 +73,7 @@ scripts/start.sh            # or: powershell scripts/start.ps1
 | WebSocket stream | ws://127.0.0.1:8000/ws |
 | Sandbox services | http://127.0.0.1:8711-8715 (identity, app, db, portal, standby) |
 
-Then, in the UI top bar, pick a scenario, then click **Start Demo**. Use **Pause/Resume**, **Reset** and the **speed** selector as needed.
+For legacy synthetic scenarios, start with `DATA_SOURCE=synthetic`. Open **Mission lab**, choose a scenario and click **Start Demo**. The lab contains pause, resume, reset and speed controls.
 At 1× a full mission takes about 4 minutes (measured: 247 s with auto-approval); use 4–8× for quick runs.
 
 Reset from the CLI: `scripts/reset-demo.sh` (environment only) or `scripts/reset-demo.sh --full` (also wipes history).
@@ -156,7 +178,7 @@ Verified on this host: 1 project, **63 VMs, 15 subnets, 2 VPCs, 171 relationship
 ```bash
 cd backend && .venv/Scripts/python -m pytest -q        # (bin/python on Linux/macOS)
 cd frontend && npx playwright test                     # real browser against the real stack
-backend/.venv/Scripts/python scripts/verify_external_mode.py   # compose topology without Docker
+backend/.venv/Scripts/python scripts/verify_external_mode.py   # legacy test topology without Docker
 node frontend/scripts/inspect.mjs                      # drives a mission and screenshots all screens
 ```
 
@@ -165,15 +187,13 @@ node frontend/scripts/inspect.mjs                      # drives a mission and sc
 * **Playwright (7):** all 12 screens load without console errors, the policy simulator, success with an independent PASS,
   critical-approval rejection, patch-failure rollback, recovery failure, pause/resume.
 
-## Docker Compose (optional, not executed here)
+## Docker Compose
 
-`docker-compose.yml` runs the backend, the UI (nginx) and the 5 sandbox services on an `internal` network
-(no egress), as non-root with dropped capabilities and CPU/memory limits, sharing a state volume. The same topology
-is verified without Docker by `scripts/verify_external_mode.py`.
+The [deployment guide](DEPLOYMENT.md) covers secure bootstrap, named users, deployment, encrypted backups and recovery. The default Compose stack runs an authenticated observation API and nginx.
 
 ## Known limitations
 
-* Docker was not installed on the development host, so compose files are written but not executed (topology verified via external mode).
+* The development host Docker engine was unavailable. Validate the container stack on the destination host before release.
 * No Anthropic key or Ollama was available, so missions ran on the deterministic offline reasoner; the Claude/Ollama path is implemented but was not exercised live.
 * Sandbox isolation is enforced at the application layer (403 + token checks), not at the kernel/network layer, in local mode.
 * On Windows the factory memory limit is enforced by monitoring the process tree, not by kernel rlimits.

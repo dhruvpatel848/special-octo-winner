@@ -15,9 +15,10 @@ page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
 page.on('pageerror', (e) => errors.push(String(e)))
 
 await page.goto(base + '/')
-await page.waitForSelector('[data-testid=dashboard]')
-await page.screenshot({ path: `${out}/01-dashboard-before.png`, fullPage: true })
+await page.waitForSelector('[data-testid=command]')
+await page.screenshot({ path: `${out}/01-command-before.png`, fullPage: true })
 
+await page.goto(base + '/mission')
 await page.selectOption('select[aria-label=Scenario]', scenario)
 await page.selectOption('[data-testid=speed]', '8')
 await page.click('[data-testid=start-demo]')
@@ -28,7 +29,8 @@ await page.screenshot({ path: `${out}/02-mission-running.png`, fullPage: true })
 const t0 = Date.now()
 let approvalShot = false
 while (Date.now() - t0 < 240000) {
-  const status = await page.locator('header').innerText()
+  const response = await page.request.get(`${base}/api/missions/current`)
+  const mission = response.ok() ? await response.json() : null
   if (await page.locator('[data-testid=approve]').first().isVisible().catch(() => false)) {
     if (!approvalShot) {
       await page.screenshot({ path: `${out}/03-mission-approval.png`, fullPage: true })
@@ -37,17 +39,17 @@ while (Date.now() - t0 < 240000) {
     await page.locator('[data-testid=approve]').first().click({ timeout: 3000 }).catch(() => {})
     await page.waitForTimeout(2500)
   }
-  if (/Completed|Blocked|Failed/.test(status)) break
+  if (['completed', 'completed_with_warnings', 'blocked', 'failed', 'cancelled'].includes(mission?.status)) break
   await page.waitForTimeout(1000)
 }
 await page.waitForTimeout(2000)
 await page.screenshot({ path: `${out}/04-mission-done.png`, fullPage: true })
 
-const pages = ['assets', 'graph', 'threats', 'vulnerabilities', 'recovery', 'restart', 'assurance', 'agents', 'approvals', 'evidence', 'settings', '']
+const pages = ['assets', 'graph', 'threats', 'vulnerabilities', 'recovery', 'restart', 'assurance', 'agents', 'approvals', 'evidence', 'settings', 'diagnostics', '']
 for (const [i, p] of pages.entries()) {
   await page.goto(`${base}/${p}`)
   await page.waitForTimeout(2200)
-  await page.screenshot({ path: `${out}/${String(i + 5).padStart(2, '0')}-${p || 'dashboard-after'}.png`, fullPage: true })
+  await page.screenshot({ path: `${out}/${String(i + 5).padStart(2, '0')}-${p || 'command-after'}.png`, fullPage: true })
 }
 console.log(JSON.stringify({ errors: errors.slice(0, 20), errorCount: errors.length }, null, 1))
 await browser.close()

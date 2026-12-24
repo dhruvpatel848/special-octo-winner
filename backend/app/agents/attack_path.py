@@ -91,10 +91,10 @@ def build_attack_graph() -> tuple[nx.DiGraph, dict[str, dict[str, Any]], dict[st
     return ag, assets_map, vulns_by_asset
 
 
-def analyze_attack_paths(max_paths: int = 8, live_probe: bool = False) -> dict[str, Any]:
+def analyze_attack_paths(max_paths: int = 8, live_probe: bool = False, *, fresh: bool = False) -> dict[str, Any]:
     """Compute prioritized multi-hop attack paths, weak-link chokepoints, and CI validation verdicts."""
     now = time.time()
-    if not live_probe and _AP_CACHE["data"] is not None and _AP_CACHE["max_paths"] == max_paths and (now - _AP_CACHE["ts"]) < 3.0:
+    if not fresh and not live_probe and _AP_CACHE["data"] is not None and _AP_CACHE["max_paths"] == max_paths and (now - _AP_CACHE["ts"]) < 3.0:
         return _AP_CACHE["data"]
     ag, assets_map, vulns_by_asset = build_attack_graph()
 
@@ -170,6 +170,7 @@ def analyze_attack_paths(max_paths: int = 8, live_probe: bool = False) -> dict[s
             active_compromise = any(assets_map[n].get("status") in ("compromised", "suspicious") for n in path)
             risk_score = min(100, int(round(cum_prob * 68 + (22 if active_compromise else 0) + (12 if impacted_svcs else 0))))
 
+            fix_target, recommendation = _recommend_break(path, assets_map, vulns_by_asset)
             raw_paths.append({
                 "id": f"AP-{len(raw_paths) + 1:03d}",
                 "entry_id": src,
@@ -185,7 +186,8 @@ def analyze_attack_paths(max_paths: int = 8, live_probe: bool = False) -> dict[s
                 "severity": "critical" if risk_score >= 75 else "high" if risk_score >= 55 else "medium",
                 "active_exploitation": active_compromise,
                 "impacted_services": impacted_svcs,
-                "recommended_break": _recommend_break(path, assets_map, vulns_by_asset),
+                "recommended_break": recommendation,
+                "fix_target": fix_target,
             })
 
     # De-duplicate paths sharing identical target by keeping the highest-risk distinct entry routes
@@ -251,22 +253,22 @@ def analyze_attack_paths(max_paths: int = 8, live_probe: bool = False) -> dict[s
             "top_chokepoint": weak_links[0]["hostname"] if weak_links else None,
         },
     }
-    if not live_probe:
+    if not live_probe and not fresh:
         _AP_CACHE.update(ts=now, max_paths=max_paths, data=out)
     return out
 
 
-def _recommend_break(path: list[str], assets_map: dict[str, Any], vulns_by_asset: dict[str, list[dict[str, Any]]]) -> str:
+def _recommend_break(path: list[str], assets_map: dict[str, Any], vulns_by_asset: dict[str, list[dict[str, Any]]]) -> tuple[str, str]:
     for nid in path:
         if nid == "gcp-internet":
             continue
         av = vulns_by_asset.get(nid, [])
         if av and av[0].get("fixed_version"):
-            return f"{assets_map[nid].get('hostname', nid)}: {av[0]['fixed_version']}"
+            return nid, f"{assets_map[nid].get('hostname', nid)}: {av[0]['fixed_version']}"
         a = assets_map.get(nid, {})
         if a.get("category") == "process":
-            return f"Terminate untrusted process {a.get('hostname', nid)} and quarantine executable"
-    return "Enforce micro-segmentation & credential lockout on target CI"
+            return nid, f"Terminate untrusted process {a.get('hostname', nid)} and quarantine executable"
+    return path[-1], "Enforce micro-segmentation & credential lockout on target CI"
 
 
 def run_ci_validations(
@@ -310,8 +312,8 @@ def run_ci_validations(
             "ci_name": "Operations Portal (:8088)",
             "check": "Credential Brute-Force & Lockout Guard",
             "technique": "T1110.003",
-            "verdict": "HARDENED" if lockout else "EXPOSED",
-            "detail": f"HTTP {hlth.get('status_code') or 'DOWN'} · lockout_threshold={lockout or 'disabled'}",
+            "verdict": ("HARDENED" if lockout else "EXPOSED") if cfg else "UNKNOWN",
+            "detail": f"HTTP {hlth.get('status_code') or 'DOWN'} · lockout_threshold={lockout or ('disabled' if cfg else 'unknown')}",
             "execution": "host",
         })
         checks.append({
@@ -319,8 +321,11 @@ def run_ci_validations(
             "ci_name": "Operations Portal Web Root",
             "check": "Cryptographic Baseline Integrity (FIM)",
             "technique": "T1505.003",
-            "verdict": "HARDENED" if fim.get("clean") else "EXPOSED",
-            "detail": "All SHA-256 hashes match golden manifest" if fim.get("clean") else f"Modified/untracked files: {fim.get('modified', []) + fim.get('added', [])}",
+            "verdict": ("HARDENED" if fim.get("clean") else "EXPOSED") if fim.get("available") else "UNKNOWN",
+            "detail": "No baseline registered" if not fim.get("available") else (
+                "All SHA-256 hashes match golden manifest" if fim.get("clean")
+                else f"Modified or untracked files: {fim.get('modified', []) + fim.get('added', [])}"
+            ),
             "execution": "host",
         })
         checks.append({

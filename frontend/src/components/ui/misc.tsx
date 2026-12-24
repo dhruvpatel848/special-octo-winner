@@ -32,12 +32,12 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
 
 export function Stat({ label, value, sub, tone = 'text-ink-100', icon }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: string; icon?: React.ReactNode }) {
   return (
-    <div className="rounded-xl border border-ink-700/80 bg-ink-850/80 px-4 py-3">
-      <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-ink-400">
+    <div className="min-w-0 rounded-[18px] bg-white/5 p-5 wrap-anywhere">
+      <div className="flex items-center justify-between text-sm font-medium text-ink-300">
         {label}
         {icon && <span className="text-ink-400 [&_svg]:size-3.5">{icon}</span>}
       </div>
-      <div className={cn('mt-1.5 text-2xl font-semibold tabular-nums', tone)}>{value}</div>
+      <div className={cn('mt-4 text-2xl font-semibold tabular-nums', tone)}>{value}</div>
       {sub && <div className="mt-0.5 text-xs text-ink-400">{sub}</div>}
     </div>
   )
@@ -54,12 +54,12 @@ export function KV({ k, v, mono }: { k: string; v: React.ReactNode; mono?: boole
 
 export function PageHeader({ title, subtitle, actions, icon }: { title: string; subtitle?: string; actions?: React.ReactNode; icon?: React.ReactNode }) {
   return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+    <div className="workspace-title mb-5 flex flex-wrap items-end justify-between gap-3">
       <div className="flex items-center gap-3">
-        {icon && <div className="rounded-lg border border-accent/20 bg-accent/5 p-2 text-accent [&_svg]:size-5">{icon}</div>}
+        {icon && <div className="rounded-xl bg-white/5 p-3 text-accent [&_svg]:size-5">{icon}</div>}
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-ink-100">{title}</h1>
-          {subtitle && <p className="mt-0.5 text-[13px] text-ink-400">{subtitle}</p>}
+          <h1 className="text-[clamp(26px,2.3vw,38px)] font-medium tracking-tight text-white">{title}</h1>
+          {subtitle && <p className="mt-1 text-sm text-ink-300">{subtitle}</p>}
         </div>
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}

@@ -44,10 +44,12 @@ export async function api<T = any>(path: string, init?: RequestInit & { json?: u
     body: json !== undefined ? JSON.stringify(json) : rest.body,
   })
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/defence') && !path.startsWith('/api/auth/') && path !== '/api/session')
+      window.dispatchEvent(new Event('aegis-expired'))
     let msg = res.statusText
     try {
       const body = await res.json()
-      msg = body.detail ?? JSON.stringify(body)
+      msg = typeof body.detail === 'string' ? body.detail : 'Request failed (' + res.status + ')'
     } catch {
       /* ignore */
     }
@@ -95,23 +97,31 @@ export function useApi<T = any>(path: string | null, topics: Topic[] = [], debou
   const timer = useRef<number | undefined>(undefined)
   const first = useRef(true)
 
+  const request = useRef<AbortController | null>(null)
   const load = useCallback(async () => {
     if (!path) return
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
     try {
-      const d = await api<T>(path)
+      const d = await api<T>(path, {signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]),cache:"no-store"})
+      if (controller.signal.aborted) return
       setData(d)
       setError(null)
     } catch (e) {
-      setError((e as Error).message)
+      if(!controller.signal.aborted) setError((e as Error).message)
     } finally {
-      setLoading(false)
+      if(!controller.signal.aborted) setLoading(false)
     }
   }, [path])
 
   useEffect(() => {
     first.current = true
     setLoading(!!path)
-    load()
+    setData(null)
+    setError(null)
+    void load()
+    return ()=>request.current?.abort()
   }, [load, path])
 
   useEffect(() => {

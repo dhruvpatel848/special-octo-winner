@@ -39,6 +39,7 @@ class Settings:
 
     # live = real telemetry/detection/response on this machine (default) | synthetic = fictional enterprise demo
     data_source: str = os.environ.get("DATA_SOURCE", "live")
+    legacy_host_writes: bool = os.environ.get("ENABLE_LEGACY_HOST_WRITES") == "1"
 
     # local | synthetic
     sandbox_mode: str = os.environ.get("SANDBOX_MODE", "local")
@@ -60,9 +61,14 @@ class Settings:
     gcp_project_ids: str = os.environ.get("GCP_PROJECT_IDS", "")  # default: key's project_id
     gcp_timeout_s: float = float(os.environ.get("GCP_TIMEOUT_S", "20"))
 
-    cors_origins: list[str] = os.environ.get(
-        "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-    ).split(",")
+    cors_origins: list[str] = [
+        origin.strip()
+        for origin in os.environ.get(
+            "CORS_ORIGINS",
+            "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+        ).split(",")
+        if origin.strip() and origin.strip() != "*"
+    ]
 
     def __init__(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

@@ -1,5 +1,6 @@
 import { Download, ExternalLink, FileSearch, ScrollText } from 'lucide-react'
 import * as React from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { DataTable, ExecBadge, JsonView, StatusBadge } from '@/components/domain'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,6 +15,8 @@ import { fmtDateTime, fmtTime, titleCase } from '@/lib/utils'
 
 export default function Evidence() {
   const { mission } = useMission()
+  const [params, setParams] = useSearchParams()
+  const evidenceId = params.get('id')
   const [scope, setScope] = React.useState<'current' | 'all'>('current')
   const mid = scope === 'current' ? mission?.id : undefined
   return (
@@ -22,7 +25,7 @@ export default function Evidence() {
         actions={<Select aria-label="Scope" value={scope} onChange={(e) => setScope(e.target.value as any)}><option value="current">Current mission</option><option value="all">All missions</option></Select>} />
       <Tabs defaultValue="evidence">
         <TabsList><TabsTrigger value="evidence">Evidence</TabsTrigger><TabsTrigger value="audit">Audit log</TabsTrigger><TabsTrigger value="reports">Reports</TabsTrigger></TabsList>
-        <TabsContent value="evidence"><EvidenceTab missionId={mid} /></TabsContent>
+        <TabsContent value="evidence"><EvidenceTab missionId={mid} evidenceId={evidenceId} clearEvidence={() => setParams({}, { replace: true })} /></TabsContent>
         <TabsContent value="audit"><AuditTab missionId={mid} /></TabsContent>
         <TabsContent value="reports"><ReportsTab /></TabsContent>
       </Tabs>
@@ -30,12 +33,14 @@ export default function Evidence() {
   )
 }
 
-function EvidenceTab({ missionId }: { missionId?: string }) {
+function EvidenceTab({ missionId, evidenceId, clearEvidence }: { missionId?: string; evidenceId: string | null; clearEvidence: () => void }) {
   const { data } = useApi<any[]>(`/api/evidence${missionId ? `?mission_id=${missionId}` : ''}`, ['evidence', 'reset'], 500)
+  const record = useApi<any[]>(evidenceId ? `/api/evidence?evidence_id=${encodeURIComponent(evidenceId)}` : null)
   const [exec, setExec] = React.useState('')
   const [result, setResult] = React.useState('')
   const [q, setQ] = React.useState('')
-  const [sel, setSel] = React.useState<any | null>(null)
+  const [selected, setSel] = React.useState<any | null>(null)
+  const sel = evidenceId ? record.data?.find(row => row.id === evidenceId) : selected
   const rows = (data ?? []).filter((e) => (!exec || e.execution === exec) && (!result || e.result === result) && (!q || (e.title + e.stage + (e.asset_id ?? '')).toLowerCase().includes(q.toLowerCase())))
   return (
     <Card>
@@ -53,7 +58,15 @@ function EvidenceTab({ missionId }: { missionId?: string }) {
         { key: 'result', header: 'Result', render: (e: any) => <Badge tone={e.result === 'pass' ? 'ok' : e.result === 'fail' ? 'crit' : e.result === 'inconclusive' ? 'warn' : 'neutral'}>{e.result}</Badge> },
         { key: 'sha256', header: 'Digest', render: (e: any) => <span className="font-mono text-[10px] text-ink-500">{e.sha256.slice(0, 12)}</span> },
       ]} />
-      <Sheet open={!!sel} onOpenChange={(o) => !o && setSel(null)} title={sel?.title} subtitle={sel ? `${sel.id} · sha256 ${sel.sha256}` : undefined} width="max-w-2xl">
+      {evidenceId && (record.error || (!record.loading && record.data?.length === 0)) && (
+        <p role="alert" className="p-3 text-sm text-warn">This evidence record is unavailable.</p>
+      )}
+      <Sheet open={!!sel} onOpenChange={(open) => {
+        if (!open) {
+          if (evidenceId) clearEvidence()
+          setSel(null)
+        }
+      }} title={sel?.title} subtitle={sel ? `${sel.id} · sha256 ${sel.sha256}` : undefined} width="max-w-2xl">
         {sel && <div className="space-y-3"><div className="flex gap-2"><ExecBadge value={sel.execution} /><Badge>{sel.result}</Badge>{sel.asset_id && <Badge tone="accent">{sel.asset_id}</Badge>}</div><JsonView data={sel.data} maxHeight="max-h-[70vh]" /></div>}
       </Sheet>
     </Card>

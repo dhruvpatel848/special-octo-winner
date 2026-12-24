@@ -10,7 +10,7 @@ p.on('console', (m) => m.type() === 'error' && errs.push(m.text()))
 for (const path of pages) {
   await p.goto(`http://127.0.0.1:5173${path}`)
   await p.waitForTimeout(path === '/' ? 7000 : 4500)
-  const name = path === '/' ? 'dashboard' : path.slice(1).replace(/\//g, '-')
+  const name = path === '/' ? 'command' : path.slice(1).replace(/\//g, '-')
   await p.screenshot({ path: `../screenshots/live/${prefix}-${name}.png`, fullPage: path === '/' })
 }
 if (pages.includes('/graph')) {

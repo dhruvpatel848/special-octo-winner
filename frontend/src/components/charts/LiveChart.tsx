@@ -2,7 +2,7 @@ import * as React from 'react'
 import { liveStore, type MetricSample } from '@/lib/live'
 
 /** Validated on the dark surface (#0b1324): lightness band, chroma, CVD & normal-vision separation, 3:1 contrast. */
-export const SERIES = ['#0891b2', '#8b5cf6'] as const
+export const SERIES = ['#fe4a23', '#8d5cfc'] as const
 
 export interface Series {
   key: keyof MetricSample
@@ -118,13 +118,13 @@ export function LiveChart({ series, unit, windowS = 120, height = 150, floor = 1
   const gridY = [0, 1, 2, 3].map((i) => PAD_T + (ih * i) / 3)
   const ttLeft = hover ? Math.min(Math.max(hover.x + 10, 0), w - 170) : 0
   return (
-    <div>
-      <div className="mb-1.5 flex items-baseline justify-between gap-2">
+    <div className="min-w-0">
+      <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
         <span className="text-xs font-medium text-ink-300">{title}</span>
         <span className="font-mono text-sm tabular-nums text-ink-100">{latest ? (nowValue ? nowValue(latest) : fmt(Number(latest[series[0].key]), unit)) : '—'}</span>
       </div>
       {series.length > 1 && (
-        <div className="mb-1 flex gap-3 text-[11px] text-ink-300">
+        <div className="mb-1 flex flex-wrap gap-3 text-[11px] text-ink-300">
           {series.map((s, i) => (
             <span key={String(s.key)} className="flex items-center gap-1.5">
               <span className="h-0.5 w-3 rounded" style={{ background: s.color ?? SERIES[i] }} />{s.label}
@@ -135,7 +135,7 @@ export function LiveChart({ series, unit, windowS = 120, height = 150, floor = 1
       )}
       <div ref={wrap} className="relative select-none" style={{ height }} onMouseMove={onMove} onMouseLeave={() => setHover(null)}
         role="img" aria-label={`${title}: live chart, last ${windowS} seconds`}>
-        <svg width={w} height={height} className="block overflow-visible">
+        <svg width="100%" height={height} viewBox={`0 0 ${w} ${height}`} className="block">
           <defs>
             {series.map((s, i) => (
               <linearGradient key={i} id={`lc-${title.replace(/\W/g, '')}-${i}`} x1="0" x2="0" y1="0" y2="1">
@@ -148,18 +148,18 @@ export function LiveChart({ series, unit, windowS = 120, height = 150, floor = 1
           {gridY.map((gy, i) => (
             <g key={i}>
               <line x1={PAD_L} x2={w - PAD_R} y1={gy} y2={gy} stroke="#18253f" strokeWidth={1} />
-              <text ref={(el) => { grid.current[i] = el }} x={PAD_L - 6} y={gy + 3} textAnchor="end" fontSize={10} fill="#5b6d92" className="font-mono" />
+              <text ref={(el) => { grid.current[i] = el }} x={PAD_L - 6} y={gy + 3} textAnchor="end" fontSize={10} fill="#aaa6a6" className="font-mono" />
             </g>
           ))}
-          <text x={PAD_L} y={height - 3} fontSize={10} fill="#5b6d92">−{windowS}s</text>
-          <text x={w - PAD_R} y={height - 3} fontSize={10} fill="#5b6d92" textAnchor="end">now</text>
+          <text x={PAD_L} y={height - 3} fontSize={10} fill="#aaa6a6">−{windowS}s</text>
+          <text x={w - PAD_R} y={height - 3} fontSize={10} fill="#aaa6a6" textAnchor="end">now</text>
           <g clipPath={`url(#clip-${title.replace(/\W/g, '')})`}>
             {area && series.map((_, i) => <path key={`f${i}`} ref={(el) => { fills.current[i] = el }} fill={`url(#lc-${title.replace(/\W/g, '')}-${i})`} />)}
             {series.map((s, i) => (
               <path key={`l${i}`} ref={(el) => { lines.current[i] = el }} fill="none" stroke={s.color ?? SERIES[i]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
             ))}
           </g>
-          {hover && <line x1={hover.x} x2={hover.x} y1={PAD_T} y2={PAD_T + ih} stroke="#8796b5" strokeWidth={1} strokeDasharray="3 3" />}
+          {hover && <line x1={hover.x} x2={hover.x} y1={PAD_T} y2={PAD_T + ih} stroke="#aaa6a6" strokeWidth={1} strokeDasharray="3 3" />}
         </svg>
         {hover && (
           <div className="pointer-events-none absolute top-1 z-10 w-40 rounded-md border border-ink-600 bg-ink-850/95 px-2.5 py-1.5 text-[11px] shadow-lg" style={{ left: ttLeft }}>

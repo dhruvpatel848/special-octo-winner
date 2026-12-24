@@ -1,3 +1,5 @@
+import { useSearchParams } from 'react-router-dom'
+import { usePermissions } from '@/lib/session'
 import {
   Camera, Check, CheckCircle2, Cloud, Copy, Loader2, Network, PackageCheck, RefreshCw,
   RotateCcw, Search, Server, ShieldAlert, ShieldCheck, Terminal, Wrench, Zap,
@@ -28,6 +30,7 @@ const DOMAIN_META: Record<string, { label: string; tone: 'accent' | 'warn' | 'in
 }
 
 export default function Vulnerabilities() {
+  const {production,operate}=usePermissions()
   const { mission } = useMission()
   const { data: vulns, reload } = useApi<any[]>('/api/vulnerabilities', ['evidence', 'reset', 'mission', 'asset'], 400)
   const { data: patches, reload: reloadPatches } = useApi<any[]>('/api/patches', ['reset', 'evidence'], 800)
@@ -36,7 +39,9 @@ export default function Vulnerabilities() {
   const [st, setSt] = React.useState('')
   const [dom, setDom] = React.useState('')
   const [sev, setSev] = React.useState('')
-  const [sel, setSel] = React.useState<any | null>(null)
+  const [params, setParams]=useSearchParams()
+  const [chosen, setSel] = React.useState<any | null>(null)
+  const sel = chosen ?? vulns?.find(item=>item.id===params.get("id")) ?? null
   const [scanning, setScanning] = React.useState(false)
   const [autoBusy, setAutoBusy] = React.useState(false)
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
@@ -111,13 +116,13 @@ export default function Vulnerabilities() {
         icon={<Wrench />}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {autoFixableCount > 0 && (
-              <Button size="sm" disabled={autoBusy} onClick={runAutoRemediate} data-testid="remediate-auto">
+            {!production && autoFixableCount > 0 && (
+              <Button size="sm" disabled={autoBusy || !autoFixableCount} onClick={runAutoRemediate} data-testid="remediate-auto">
                 {autoBusy ? <Loader2 className="animate-spin" /> : <Zap />}
                 Auto-Remediate ({autoFixableCount})
               </Button>
             )}
-            <Button size="sm" variant="outline" disabled={scanning} onClick={runScan}>
+            <Button size="sm" variant="outline" disabled={!operate || scanning} onClick={runScan}>
               <RefreshCw className={cn('size-3.5', scanning && 'animate-spin')} />
               {scanning ? 'Scanning…' : 'Re-Scan Posture'}
             </Button>
@@ -128,7 +133,7 @@ export default function Vulnerabilities() {
       {/* KPI Strip */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Stat label="Total Findings" value={v.length} sub="Cloud + Host + Workload" />
-        <Stat label="Open Findings" value={openCount} tone={openCount ? 'text-high' : 'text-ok'} sub={`${autoFixableCount} auto-remediable now`} />
+        <Stat label="Open Findings" value={openCount} tone={openCount ? 'text-high' : 'text-ok'} sub={production?'Observation only':`${autoFixableCount} auto-remediable now`} />
         <Stat label="Known Exploited (KEV)" value={kevOpen} tone={kevOpen ? 'text-crit' : 'text-ok'} sub="High-priority exposure" />
         <Stat label="Mitigated (Control)" value={mitigatedCount} tone={mitigatedCount ? 'text-info' : 'text-ink-200'} sub="Compensating guard active" />
         <Stat label="Closed (Verified)" value={closedCount} tone="text-ok" sub="Independently verified" />
@@ -165,7 +170,7 @@ export default function Vulnerabilities() {
                       <Badge tone="neutral">{r.vuln_id}</Badge>
                       <ExecBadge value={r.execution ?? 'host'} />
                       <span className="ml-auto">
-                        <StatusBadge value={r.status === 'verified' ? 'closed' : r.status === 'rolled_back' ? 'mitigated' : 'failed'} />
+                        <StatusBadge value={r.status === 'verified' ? 'closed' : r.status === 'rolled_back' ? 'rolled_back' : 'failed'} />
                       </span>
                     </div>
 
@@ -406,7 +411,7 @@ export default function Vulnerabilities() {
       {/* Interactive Remediation & Playbook Drawer */}
       <Sheet
         open={!!activeSel}
-        onOpenChange={(o) => !o && setSel(null)}
+        onOpenChange={(o) => {if(!o){setSel(null);if(params.has("id"))setParams({}, {replace:true})}}}
         title={activeSel ? `${activeSel.id} · ${activeSel.cve}` : ''}
         subtitle={activeSel?.title}
         width="max-w-2xl"
@@ -421,16 +426,20 @@ function FindingRemediationSheet({ item, onChanged }: { item: any; onChanged: ()
   const [busy, setBusy] = React.useState<string | null>(null)
   const [note, setNote] = React.useState('')
   const [err, setErr] = React.useState<string | null>(null)
+  const {production}=usePermissions()
+  const [recorded, setRecorded] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
 
   const runAction = async (action: 'remediate' | 'mitigate' | 'reopen') => {
     setBusy(action)
     setErr(null)
+    setRecorded(false)
     try {
       await api(`/api/vulnerabilities/${encodeURIComponent(item.id)}/action`, {
         method: 'POST',
         json: { action, note: note.trim() || undefined },
       })
+      setRecorded(action === 'mitigate')
       onChanged()
     } catch (e) {
       setErr((e as Error).message)
@@ -475,7 +484,7 @@ function FindingRemediationSheet({ item, onChanged }: { item: any; onChanged: ()
               window.setTimeout(() => setCopied(false), 1800)
             }}
           >
-            {copied ? <><Check className="size-3.5 text-ok" />Copied</> : <><Copy className="size-3.5" />Copy Command</>}
+            {copied ? <><Check className="size-3.5 text-ok" />Copied</> : <><Copy className="size-3.5" />Copy guidance</>}
           </Button>
         </div>
         <pre className="overflow-x-auto rounded-lg border border-ink-800 bg-[#080a12] p-3 font-mono text-xs text-accent whitespace-pre-wrap break-all">
@@ -484,7 +493,7 @@ function FindingRemediationSheet({ item, onChanged }: { item: any; onChanged: ()
       </div>
 
       {/* Interactive Remediation / Mitigation Controls */}
-      {item.status === 'open' ? (
+      {production ? <p className="text-sm text-ink-300">Observation only · {item.status}</p> : item.status === 'open' ? (
         <div className="rounded-xl border border-ink-750 bg-ink-900/60 p-4 space-y-3">
           <div className="text-xs font-semibold text-ink-100">Execute Remediation or Record Compensating Control</div>
           <Input
@@ -501,16 +510,17 @@ function FindingRemediationSheet({ item, onChanged }: { item: any; onChanged: ()
             )}
             <Button variant="secondary" disabled={!!busy} onClick={() => runAction('mitigate')}>
               {busy === 'mitigate' ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
-              Apply Compensating Control (Mark Mitigated)
+              Record Proposed Control
             </Button>
           </div>
           {!item.auto_fixable && (
             <p className="text-[11px] text-ink-400">
               <ShieldAlert className="mr-1 inline size-3.5 text-warn" />
-              Direct cloud mutation or local UAC elevation is restricted by safety policy; run the verified command above or record a compensating control with SHA-256 audit evidence.
+              Proposed controls are recorded as evidence. The finding stays open until a correction is verified.
             </p>
           )}
           {err && <div className="rounded-md border border-crit/40 bg-crit/10 px-3 py-2 text-xs text-crit">{err}</div>}
+          {recorded && <p role="status" className="text-xs text-ink-300">Control proposal recorded. The finding remains open.</p>}
         </div>
       ) : (
         <div className="rounded-xl border border-ok/30 bg-ok/[0.06] p-4 space-y-3">

@@ -6,6 +6,7 @@ refresh_topology() - fast psutil-only refresh of listeners, connections and untr
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import threading
 import time
@@ -15,6 +16,7 @@ from typing import Any
 
 import psutil
 
+from ..config import settings
 from ..db import (
     AgentVersion, Alert, Approval, Asset, Backup, Base, BusinessService, Dependency, Patch, Policy, TelemetryEvent, Vulnerability,
     engine, session_scope, utcnow,
@@ -148,8 +150,7 @@ def posture_findings(p: dict[str, Any], listeners: list[dict[str, Any]]) -> list
             add("POS-GUEST", "Built-in Guest account is enabled", host, "Local accounts", "enabled", "Disable Guest", 6.5, "T1078.001")
         if acct["enabled"] and not acct["password_required"]:
             add(f"POS-NOPW-{acct['name']}", f"Local account '{acct['name']}' does not require a password", host, "Local accounts", "no password", "Require password", 7.0, "T1078.003")
-    cfg = workload.config_state()
-    if not cfg.get("lockout_threshold"):
+    if settings.legacy_host_writes and not workload.config_state().get("lockout_threshold"):
         add("WL-LOCKOUT", "Operations Portal admin login has no account lockout", workload.ASSET_ID, "Operations Portal", "lockout disabled",
             "Enable lockout + rotate credential", 7.3, "T1110")
     return out
@@ -157,6 +158,9 @@ def posture_findings(p: dict[str, Any], listeners: list[dict[str, Any]]) -> list
 
 # ----------------------------------------------------------------------------- topology
 def _rdns_cached(ip: str) -> str | None:
+    # A resolver can block indefinitely and can disclose internal addresses.
+    if os.getenv("AEGIS_REVERSE_DNS") != "1":
+        return None
     if ip not in _rdns:
         _rdns[ip] = probe.reverse_dns(ip)
     return _rdns[ip]
@@ -181,23 +185,24 @@ def topology() -> dict[str, Any]:
         edges.append({"source": src, "target": dst, "relation": rel, "criticality": crit, "meta": meta})
 
     d = p.get("defender") or {}
-    node(host, hostname=ident["hostname"], category="server", asset_type="Windows host (this machine)", environment="it", ip=ident["primary_ip"],
+    node(host, hostname=ident["hostname"], category="server", asset_type="Observed runtime", environment="it", ip=ident["primary_ip"],
          mac=(ident["macs"][0]["mac"] if ident["macs"] else None), os=ident["os"], vendor=ident.get("manufacturer"), model=ident.get("model"),
          owner=ident.get("user"), criticality="critical", zone="host",
          software={"python": ident["python"], "defender_signatures": d.get("AntivirusSignatureVersion"), "cpus": ident["cpus"], "memory_gb": ident["memory_gb"]},
          tags=["this-host", "admin" if ident["admin"] else "standard-user"], discovery_sources=["psutil", "cim"])
 
     # protected workload
-    wl_pid = workload.pid()
-    node(workload.ASSET_ID, hostname="Operations Portal", category="workload", asset_type="Protected web workload", environment="it",
-         ip=f"127.0.0.1:{workload.PORT}", os=None, vendor="Aegis", model="stdlib http", owner=ident.get("user"), criticality="critical", zone="workload",
-         software={"port": workload.PORT, "pid": wl_pid}, tags=["protected"], discovery_sources=["registration", "http-probe"])
-    edge(workload.ASSET_ID, host, "runs_on", "critical")
+    if settings.legacy_host_writes:
+        wl_pid = workload.pid()
+        node(workload.ASSET_ID, hostname="Operations Portal", category="workload", asset_type="Protected web workload", environment="it",
+             ip=f"127.0.0.1:{workload.PORT}", os=None, vendor="Emberwatch", model="stdlib http", owner=ident.get("user"), criticality="critical", zone="workload",
+             software={"port": workload.PORT, "pid": wl_pid}, tags=["protected"], discovery_sources=["registration", "http-probe"])
+        edge(workload.ASSET_ID, host, "runs_on", "critical")
 
     # listeners
     local_groups: dict[str, list[dict]] = {}
     for l in lst:
-        if l["port"] == workload.PORT:
+        if settings.legacy_host_writes and l["port"] == workload.PORT:
             continue
         proc = procs.get(l["pid"] or -1, {})
         untrusted = probe.in_user_writable(proc.get("exe")) or any(probe.in_user_writable(x) for x in probe.cmdline_paths(proc.get("cmdline") or []))
@@ -219,7 +224,7 @@ def topology() -> dict[str, Any]:
     for key, items in local_groups.items():
         ports = sorted({i["port"] for i in items})
         sid = f"svc-local-{key.replace('.exe', '').replace(' ', '-')}"[:60]
-        label = {"rpc-dynamic": "RPC dynamic ports", "aegis": "Aegis platform (API/UI)"}.get(key, items[0]["process"])
+        label = {"rpc-dynamic": "RPC dynamic ports", "aegis": "Emberwatch platform (API/UI)"}.get(key, items[0]["process"])
         node(sid, hostname=f"{label} ({len(ports)} port{'s' if len(ports) != 1 else ''})", category="service",
              asset_type="Windows RPC" if key == "rpc-dynamic" else "Local listener group", environment="it",
              ip=", ".join(str(x) for x in ports[:6]) + ("…" if len(ports) > 6 else ""), criticality="low" if key != "aegis" else "medium",
@@ -331,7 +336,7 @@ def apply_topology(topo: dict[str, Any], *, discovered_marker: bool = True) -> d
         ).delete(synchronize_session=False)
         s.flush()
         for aid, a in existing.items():
-            if aid.startswith("gcp-"):
+            if aid.startswith(("gcp-", "inv-")):
                 continue
             if aid not in topo["nodes"] and a.status in ("healthy", "discovered", "recovered") and a.category in ("service", "remote", "process", "network"):
                 if delete_asset(s, aid):
@@ -381,7 +386,7 @@ def refresh_topology() -> dict[str, Any]:
 def _update_services(listeners: list[dict[str, Any]]) -> None:
     host = host_asset_id()
     ports = {l["port"] for l in listeners}
-    wl_up = workload.health(0.8).get("up")
+    wl_up = settings.legacy_host_writes and workload.health(0.8).get("up")
     d = (_posture.get("defender") or {})
     spec = [
         (workload.SERVICE_ID, "Operations Portal", "Protected internal web workload served from this host (127.0.0.1:%d)." % workload.PORT, "tier0",
@@ -390,10 +395,21 @@ def _update_services(listeners: list[dict[str, Any]]) -> None:
          [f"svc-{p}" for p in (3389, 5985, 5986, 445) if p in ports] + [host], host, "operational" if ports & {3389, 5985} else "degraded"),
         ("svc-endpoint-protection", "Endpoint protection", "Microsoft Defender antivirus and real-time protection.", "tier0", 15, [host], host,
          "operational" if d.get("RealTimeProtectionEnabled") else ("degraded" if d else "unknown")),
-        ("svc-aegis", "Aegis defense platform", "This platform's API (8000) and UI (5173).", "tier1", 10, ["svc-local-aegis", host], host, "operational"),
+        ("svc-aegis", "Emberwatch defense platform", "Observed platform runtime.", "tier1", 10, ["svc-local-aegis", host], host, "operational"),
     ]
+    if not settings.legacy_host_writes:
+        spec = [row for row in spec if row[0] != workload.SERVICE_ID
+                and (row[0] != "svc-endpoint-protection" or d)
+                and (row[0] != "svc-remote-admin" or ports & {3389, 5985, 5986, 445})]
     changed = []
     with session_scope() as s:
+        if not settings.legacy_host_writes:
+            legacy = s.get(Asset, workload.ASSET_ID)
+            if legacy:
+                legacy.known = False
+            current = {row[0] for row in spec}
+            for retired in {workload.SERVICE_ID, "svc-endpoint-protection", "svc-remote-admin"} - current:
+                s.query(BusinessService).filter(BusinessService.id == retired).delete()
         gcp_soc_vms = [a.id for a in s.query(Asset).filter(Asset.id.like("gcp-vm-%")).all()
                        if any(k in (a.hostname or "").lower() for k in ("ai-soc", "dfir", "rem-orch"))]
         if gcp_soc_vms:
@@ -535,12 +551,13 @@ def full_sync(reset: bool = False, full: bool = False) -> dict[str, Any]:
         t0 = time.time()
         if reset:
             reset_tables(full)
-        workload.provision()
-        if not workload.health().get("up"):
-            try:
-                workload.start()
-            except Exception:
-                pass
+        if settings.legacy_host_writes:
+            workload.provision()
+            if not workload.health().get("up"):
+                try:
+                    workload.start()
+                except Exception:
+                    pass
         write_policies_and_agents()
         p = collect_posture()
         topo = topology()
@@ -548,7 +565,8 @@ def full_sync(reset: bool = False, full: bool = False) -> dict[str, Any]:
         _update_services(topo["listeners"])
         nf = write_findings(p, topo["listeners"])
         npatch = write_patches(p)
-        write_backups()
+        if settings.legacy_host_writes and (workload.BASE / "manifest.json").exists():
+            write_backups()
         if reset:
             backfill_telemetry(p, topo)
         # Auto-sync Google Cloud inventory (read-only) so cloud CIs, classification & attack paths are always live

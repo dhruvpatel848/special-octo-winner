@@ -1,0 +1,93 @@
+.det-page,.det-detail{font-size:14px;overflow-wrap:anywhere}
+.det-page button,.det-detail button{cursor:pointer}
+.det-top,.det-list header,.det-top button,.det-list header button,.det-groups button span,.det-chart>div,.det-chart>div>span,.det-detail h3,.det-asset,.det-history,.det-score{display:flex;align-items:center;gap:9px}
+.det-top,.det-chart>div{justify-content:space-between}
+.det-top h1{font-size:clamp(23px,2vw,34px);font-weight:550;letter-spacing:-.035em;line-height:1.16}
+.det-top h1 span,.det-groups button span,.det-detail time,.det-detail small,.det-detail dt,.det-row small,.det-row time{color:var(--color-ink-300)}
+.det-top button,.det-list header button{font-size:13px;border:1px solid var(--color-ink-700);border-radius:10px;background:#222;padding:10px 14px}
+.det-overview,.det-groups,.det-filters{display:grid;gap:12px}
+.det-overview{grid-template-columns:1.7fr minmax(320px,1fr)}
+.det-groups{grid-template-columns:repeat(4,minmax(0,1fr))}
+.det-list,.det-chart,.det-groups button{background:#181818;border-radius:17px}
+.det-groups button{padding:17px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;border:1px solid transparent;gap:14px}
+.det-groups button span{font-size:13px}
+.det-groups button strong{font-size:32px;letter-spacing:-.04em;font-weight:600;line-height:1.1}
+.det-groups button[aria-pressed=true]{border-color:#ff79578a;background:linear-gradient(120deg,#42241d,#1e1817)}
+.det-groups button[aria-pressed=true] span{color:#ffc3ad}
+.det-groups button:hover,.det-asset:hover,.det-top button:hover,.det-list header button:hover{border-color:var(--color-accent)}
+.det-chart{padding:14px 20px;font-size:12px;color:var(--color-ink-300)}
+.det-chart b{color:white;font-weight:550;font-size:14px}
+.det-chart>div>span i{background:#fe582d;border-radius:50%;width:8px;height:8px}
+.det-chart .det-bars{gap:0;height:52px;margin:6px -3px}
+.det-bars button{padding:0 3px;display:flex;flex:1;height:100%;align-items:end}
+.det-bars button:disabled{cursor:default}
+.det-bars button span{display:block;width:100%;border-radius:4px 4px 2px 2px;min-height:4px;background:linear-gradient(#ae90ff,#7751e4);overflow:hidden}
+.det-bars button:disabled span{background:#403940}
+.det-bars button span i{display:block;background:linear-gradient(#ff805e,#fe4a23)}
+.det-bars button:hover:not(:disabled) span,.det-bars button[aria-pressed=true] span{outline:1px solid white;outline-offset:1px}
+.det-list{padding:20px 0 8px;container-type:inline-size}
+.det-list header{flex-wrap:wrap;padding:0 20px}
+.det-list header h2{font-size:20px;font-weight:600;margin-right:auto}
+.det-list header h2 span,.det-detail h3 span{font-size:13px;color:#cdbbff;background:#332946;border-radius:20px;padding:3px 9px;vertical-align:middle}
+.det-filters{grid-template-columns:minmax(260px,2.5fr) repeat(4,minmax(0,1fr));padding:16px 20px}
+.det-filters label{position:relative}
+.det-filters label svg{position:absolute;top:12px;left:12px;color:var(--color-ink-300)}
+.det-filters input{padding-left:36px}
+.det-row{display:grid;grid-template-columns:95px minmax(0,3fr) minmax(0,1fr) 130px 122px 140px 16px;gap:12px;align-items:center;text-align:left;width:100%;padding:15px 20px;border-top:1px solid #ffffff0c;font-size:13px}
+.det-labels{background:#ffffff05;color:var(--color-ink-300);padding-block:10px}
+.det-title{font-size:14px;font-weight:520}
+.det-row small,.det-detail small{display:block;margin-top:4px;font-size:12px;font-weight:400}
+button.det-row:hover,.det-history:hover{background:#ff79570a;color:#ffb299}
+.det-score{font-variant-numeric:tabular-nums;font-size:13px}
+.det-score span{width:58px;height:8px;border-radius:2px;overflow:hidden;background:#403940;mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 6px)}
+.det-score i{display:block;height:100%;background:linear-gradient(90deg,#9166ff,#d3baff)}
+.det-sheet{background:radial-gradient(450px 220px at 0 0,#472015,transparent),#151515}
+.det-sheet [aria-label=Close]{padding:10px;background:#ffffff0d}
+.det-sheet [id]{overflow-wrap:anywhere}
+.det-detail h2{font-size:24px;line-height:1.25;font-weight:550;letter-spacing:-.025em;margin:16px 0 6px;text-wrap:balance}
+.det-detail time,.det-detail dt{font-size:13px}
+.det-asset,.det-history{width:100%;text-align:left;padding:12px 0;border-bottom:1px solid #ffffff12}
+.det-asset{padding:14px;border-radius:14px;margin-top:20px;background:linear-gradient(100deg,#292232,#211e24);border:1px solid #59416b;gap:15px;font-weight:600}
+.det-asset small{margin:0 0 2px}
+.det-asset svg{color:#c3acff}
+.det-asset>span,.det-history>span:first-child{margin-right:auto}
+.det-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:22px 0}
+.det-facts dd{margin-top:5px;font-weight:550}
+.det-detail h3{font-size:16px;font-weight:600;margin:24px 0 10px}
+.det-detail h3 svg{color:var(--color-accent)}
+.det-evidence{padding:4px 14px;border-radius:13px;background:#212121}
+.det-evidence dl>div{padding:11px 0;border-bottom:1px solid #ffffff10;display:flex;flex-wrap:wrap;gap:5px}
+.det-evidence dl>div:last-child{border:0}
+.det-evidence dt{flex:1 1 115px}
+.det-evidence dd{flex:2 1 200px;min-width:0;white-space:pre-wrap}
+.det-evidence dd:has(dl){flex:1 1 100%;padding-left:12px;border-left:2px solid #51405d}
+.det-evidence li+li{margin-top:4px}
+
+@media(max-width:1160px){
+.det-overview{grid-template-columns:1fr}
+.det-groups button{padding:14px}
+}
+@media(max-width:710px){
+.det-groups{grid-template-columns:1fr 1fr;gap:8px}
+.det-groups button{padding:12px;gap:6px}
+.det-groups button strong{font-size:26px}
+.det-groups button span{font-size:12px}
+.det-bars button{padding:0 2px}
+.det-top button{padding:10px}
+}
+@container(max-width:930px){
+.det-row{grid-template-columns:85px minmax(0,3fr) minmax(0,1fr) 105px 125px}
+.det-row>:nth-child(4),.det-row>svg{display:none}
+.det-filters{grid-template-columns:repeat(4,minmax(0,1fr))}
+.det-filters label{grid-column:1/-1}
+}
+@container(max-width:700px){
+.det-labels{display:none}
+.det-row{grid-template-columns:auto 1fr;gap:8px;padding:16px}
+.det-row>:nth-child(5){grid-row:1;grid-column:2;justify-self:end}
+.det-row>:nth-child(2){grid-column:1/-1}
+.det-row>:nth-child(3){grid-row:3;grid-column:1/-1}
+.det-row time{grid-column:1/-1}
+.det-filters{grid-template-columns:repeat(2,minmax(0,1fr));padding:14px;gap:8px}
+.det-list header{padding-inline:14px}
+}

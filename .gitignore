@@ -13,3 +13,6 @@ screenshots/
 .npm-temp/
 .claude/
 scroll-world/
+
+/.env
+/*.aegis

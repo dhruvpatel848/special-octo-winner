@@ -12,13 +12,13 @@ import { cn, titleCase } from '@/lib/utils'
 export const STATE_COLOR: Record<string, string> = {
   healthy: '#1a2138',
   recovered: '#10b981',
-  discovered: '#8b5cf6',
+  discovered: '#8d5cfc',
   suspicious: '#f59e0b',
   compromised: '#f43f5e',
   isolated: '#fb923c',
-  recovering: '#38bdf8',
+  recovering: '#fe4a23',
   degraded: '#f59e0b',
-  patched: '#38bdf8',
+  patched: '#fe4a23',
 }
 
 const STATE_LABEL: Record<string, string> = {
@@ -51,13 +51,13 @@ const ICONS = {
 }
 
 export const KIND: Record<string, { shape: string; size: number; label: string; border: string; icon: string }> = {
-  server: { shape: 'round-rectangle', size: 56, label: 'Defended Host', border: '#8b5cf6', icon: ICONS.server },
+  server: { shape: 'round-rectangle', size: 56, label: 'Defended Host', border: '#8d5cfc', icon: ICONS.server },
   workload: { shape: 'round-hexagon', size: 50, label: 'Protected Crown Jewel', border: '#10b981', icon: ICONS.crown },
   cloud: { shape: 'round-rectangle', size: 42, label: 'GCP Compute CI', border: '#818cf8', icon: ICONS.vm },
   fleet: { shape: 'round-rectangle', size: 46, label: 'Grouped VM Fleet', border: '#f59e0b', icon: ICONS.fleet },
   service: { shape: 'round-rectangle', size: 36, label: 'Exposed Service', border: '#64748b', icon: ICONS.service },
   process: { shape: 'round-triangle', size: 42, label: 'Untrusted Process', border: '#f43f5e', icon: ICONS.process },
-  network: { shape: 'round-diamond', size: 38, label: 'VPC / Subnet / Gateway', border: '#38bdf8', icon: ICONS.subnet },
+  network: { shape: 'round-diamond', size: 38, label: 'VPC / Subnet / Gateway', border: '#fe4a23', icon: ICONS.subnet },
   remote: { shape: 'ellipse', size: 36, label: 'External / Internet', border: '#fb7185', icon: ICONS.globe },
 }
 
@@ -85,15 +85,14 @@ type ClusterGroup = {
 }
 
 function shortLabel(n: any): string {
-  if (n.isCluster) return `${n.hostname}\n(${n.members.length} CIs)`
+  if (n.isCluster) return `${n.hostname}\n${n.members.length} · ${titleCase(n.status)}`
   const name = String(n.hostname || n.id)
     .replace(/^gcp-vm-.*?-/, '')
     .replace(/\s*\(asia-south1\)/, '')
   const risk = n.software?.risk_score
-  if ((n.tags ?? []).includes('internet-exposed')) return `${name}\nEXPOSED · Risk ${risk ?? 90}`
+  if ((n.tags ?? []).includes('internet-exposed')) return `${name}\nEXPOSED${risk==null?'':' · Risk '+risk}`
   if (n.category === 'server' && n.ip) return `${name}\n${n.ip}`
-  if (n.category === 'workload') return `${name}\nTier-0 Protected`
-  return name.length > 24 ? name.slice(0, 22) + '…' : name
+  return name.length > 32 ? name.slice(0, 30) + '…' : name
 }
 
 function assignLane(n: any): string {
@@ -108,170 +107,40 @@ function assignLane(n: any): string {
   return 'lane-host'
 }
 
-/**
- * Smart Architectural Clustering: collapses homogeneous low-signal fleets (e.g. 42 ad-hoc dvt* VMs,
- * 13 empty regional subnets, 15 benign outbound HTTPS peers) into clean clickable Fleet Cards
- * while keeping every high-risk, exposed, bridged, or compromised CI 100% visible!
- */
-function buildSmartGraph(rawNodes: any[], rawEdges: any[], smartMode: boolean) {
-  if (!smartMode || rawNodes.length <= 36) {
-    return { nodes: rawNodes, edges: rawEdges, clusters: new Map<string, ClusterGroup>() }
+type PathData = {hops:{from:string;to:string}[]}[]
+const linkKey=(a:string,b:string)=>JSON.stringify([a,b])
+
+// Keep flagged assets and predicted route endpoints distinct at every graph size.
+function buildSmartGraph(rawNodes:any[],rawEdges:any[],smartMode:boolean,anchors:Set<string>) {
+  const clusters=new Map<string,ClusterGroup>()
+  if(!smartMode)return {nodes:rawNodes,edges:rawEdges,clusters}
+  const memberToCluster=new Map<string,string>()
+  const keptNodes:any[]=[]
+  const buckets=new Map<string,any[]>()
+  const titles:Record<string,string>={service:'Services',process:'Processes',remote:'Remote endpoints',cloud:'Cloud resources',network:'Network devices'}
+  for(const node of rawNodes){
+    if(!Object.hasOwn(titles,node.category) || anchors.has(node.id) ||
+       node.tags?.includes('internet-exposed') || ['compromised','suspicious','isolated','recovering'].includes(node.status) ||
+       node.criticality==='critical' || node.id.startsWith('net-gw-') || node.id.startsWith('gcp-net-')){
+      keptNodes.push(node)
+      continue
+    }
+    const key=JSON.stringify([assignLane(node),node.category,node.zone,node.status])
+    if(!buckets.has(key))buckets.set(key,[])
+    buckets.get(key)!.push(node)
   }
-
-  // Count VM connections per subnet so unused regional subnets can be grouped
-  const subnetVmCount: Record<string, number> = {}
-  for (const e of rawEdges) {
-    if (e.source.startsWith('gcp-vm-') && e.target.startsWith('gcp-sub-')) {
-      subnetVmCount[e.target] = (subnetVmCount[e.target] ?? 0) + 1
-    }
-  }
-
-  // Identify bridged GCP VM(s) linked to the live host
-  const bridgedIds = new Set<string>()
-  for (const e of rawEdges) {
-    if (e.relation === 'hosted_on_cloud_vm' || e.relation === 'hosts_runtime') {
-      bridgedIds.add(e.source)
-      bridgedIds.add(e.target)
-    }
-  }
-
-  const buckets: Record<string, { title: string; type: string; zone: string; cat: string; crit: string; members: any[] }> = {}
-  const memberToCluster = new Map<string, string>()
-  const keptNodes: any[] = []
-
-  for (const n of rawNodes) {
-    const id = String(n.id)
-    const tags: string[] = n.tags ?? []
-    const sw = n.software ?? {}
-    const isAlert = ['compromised', 'suspicious', 'isolated', 'recovering'].includes(n.status)
-    const isExposed = tags.includes('internet-exposed') || bridgedIds.has(id)
-
-    // Always keep key architectural anchors individually visible
-    if (
-      isAlert ||
-      isExposed ||
-      n.category === 'server' ||
-      n.category === 'workload' ||
-      n.category === 'process' ||
-      id === 'gcp-internet' ||
-      id.startsWith('gcp-net-') ||
-      id.startsWith('net-gw-')
-    ) {
-      keptNodes.push(n)
-      continue
-    }
-
-    // Group secondary lab/regional GCP subnets (keep primary SecOps & Remediate subnets distinct)
-    if (id.startsWith('gcp-sub-')) {
-      const subName = String(n.hostname || '').toLowerCase()
-      const isPrimarySecops = subName.includes('snet-01') && !subName.includes('tata') && !subName.includes('aist') && !subName.includes('ux')
-      if (!subnetVmCount[id]) {
-        const cid = 'cluster-gcp-unused-subnets'
-        buckets[cid] ??= { title: 'Unused Regional Subnets', type: 'GCP Regional Subnets', zone: 'gcp', cat: 'network', crit: 'low', members: [] }
-        buckets[cid].members.push(n)
-        memberToCluster.set(id, cid)
-        continue
-      }
-      if (!isPrimarySecops) {
-        const cid = 'cluster-gcp-lab-subnets'
-        buckets[cid] ??= { title: 'Pod & Lab Subnets', type: 'GCP Active Subnets', zone: 'gcp', cat: 'network', crit: 'medium', members: [] }
-        buckets[cid].members.push(n)
-        memberToCluster.set(id, cid)
-        continue
-      }
-    }
-
-    // Group benign loopback listener groups (keep Aegis platform, exposed ports, and suspicious ports distinct)
-    if (id.startsWith('svc-local-') && id !== 'svc-local-aegis') {
-      const cid = 'cluster-host-loopback'
-      buckets[cid] ??= { title: 'Loopback App Listeners', type: 'Local Bound Services', zone: 'local', cat: 'service', crit: 'low', members: [] }
-      buckets[cid].members.push(n)
-      memberToCluster.set(id, cid)
-      continue
-    }
-
-    // Group homogeneous GCP Compute VM fleets while keeping orchestrators/exposed VMs distinct
-    if (id.startsWith('gcp-vm-')) {
-      const cls = sw.asset_class || ''
-      const tier = sw.classification_tier || ''
-      const host = String(n.hostname || '').toLowerCase()
-      if (cls === 'cicd_orchestrator') {
-        keptNodes.push(n)
-        continue
-      }
-      let cid = 'cluster-gcp-other'
-      let title = 'GCP Compute Fleet'
-      let crit = 'medium'
-      if (tier === 'unknown_authorized' || host.startsWith('dvt')) {
-        cid = 'cluster-gcp-shadow-lab'
-        title = 'Shadow gcloud Lab Fleet'
-        crit = 'high'
-      } else if (cls === 'dfir_forensics' || host.startsWith('dfir-')) {
-        cid = 'cluster-gcp-dfir'
-        title = 'DFIR Forensics Fleet'
-        crit = 'high'
-      } else if (host.startsWith('ai-soc-dev')) {
-        cid = 'cluster-gcp-aisoc-dev'
-        title = 'AI-SOC Dev Fleet'
-        crit = 'medium'
-      } else if (host.startsWith('rem-')) {
-        cid = 'cluster-gcp-rem-dev'
-        title = 'Remediation Dev & GPU Fleet'
-        crit = 'medium'
-      }
-      buckets[cid] ??= { title, type: 'GCP VM Fleet', zone: 'gcp', cat: 'fleet', crit, members: [] }
-      buckets[cid].members.push(n)
-      memberToCluster.set(id, cid)
-      continue
-    }
-
-    // Group benign outbound internet endpoints (keep TEST-NET / C2 IPs distinct)
-    if (n.category === 'remote' && !tags.includes('documentation') && !String(n.ip || '').startsWith('203.0.113.')) {
-      const cid = 'cluster-ext-peers'
-      buckets[cid] ??= { title: 'External HTTPS Endpoints', type: 'Outbound Cloud Peers', zone: 'internet', cat: 'remote', crit: 'low', members: [] }
-      buckets[cid].members.push(n)
-      memberToCluster.set(id, cid)
-      continue
-    }
-
-    // Group ARP LAN neighbours
-    if (id.startsWith('lan-')) {
-      const cid = 'cluster-lan-arp'
-      buckets[cid] ??= { title: 'LAN Segment Neighbours', type: 'ARP Discovered Hosts', zone: 'lan', cat: 'network', crit: 'low', members: [] }
-      buckets[cid].members.push(n)
-      memberToCluster.set(id, cid)
-      continue
-    }
-
-    keptNodes.push(n)
-  }
-
-  const clusters = new Map<string, ClusterGroup>()
-  for (const [cid, b] of Object.entries(buckets)) {
-    if (b.members.length === 1) {
-      // Don't wrap a single item in a cluster
-      const single = b.members[0]
-      memberToCluster.delete(single.id)
-      keptNodes.push(single)
-      continue
-    }
-    const maxRisk = Math.max(...b.members.map((m) => Number(m.software?.risk_score ?? 25)))
-    const tier = b.members[0]?.software?.classification_tier ?? 'known_managed'
-    const cg: ClusterGroup = {
-      id: cid,
-      hostname: b.title,
-      category: b.cat,
-      asset_type: `${b.type} (${b.members.length} assets)`,
-      status: cid.includes('shadow') ? 'suspicious' : 'healthy',
-      criticality: b.crit,
-      zone: b.zone,
-      members: b.members,
-      isCluster: true,
-      software: { risk_score: maxRisk, classification_tier: tier, member_count: b.members.length },
-      tags: [tier, 'cluster'],
-    }
-    clusters.set(cid, cg)
-    keptNodes.push(cg)
+  for(const [key,members] of buckets){
+    if(members.length<3){keptNodes.push(...members);continue}
+    const {category,zone,status}=members[0]
+    const id='cluster-'+encodeURIComponent(key)
+    for(const n of members)memberToCluster.set(n.id,id)
+    const risks=members.map(m=>m.software?.risk_score).filter(Number.isFinite)
+    const criticality=['critical','high','medium','low'].find(c=>members.some(m=>m.criticality===c))??'unknown'
+    const cluster:ClusterGroup={id,category,zone,status,criticality,members,isCluster:true,
+      hostname:titles[category],asset_type:titles[category],tags:['cluster'],
+      software:{risk_score:risks.length?Math.max(...risks):undefined,member_count:members.length}}
+    clusters.set(id,cluster)
+    keptNodes.push(cluster)
   }
 
   // Remap & deduplicate edges across clusters
@@ -280,8 +149,6 @@ function buildSmartGraph(rawNodes: any[], rawEdges: any[], smartMode: boolean) {
     const u = memberToCluster.get(e.source) ?? e.source
     const v = memberToCluster.get(e.target) ?? e.target
     if (u === v) continue
-    // Skip noisy full-mesh same_subnet edges onto bulk shadow clusters unless from an exposed VM
-    if (e.relation === 'same_subnet' && u.startsWith('cluster-') && v.startsWith('cluster-')) continue
     const key = `${u}->${v}:${e.relation}`
     if (!edgeMap.has(key)) {
       edgeMap.set(key, { ...e, id: key, source: u, target: v, count: 1 })
@@ -303,9 +170,10 @@ function computeLanePositions(nodes: any[], compact?: boolean): { positions: Rec
   const critRank: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }
   const positions: Record<string, { x: number; y: number }> = {}
   const activeLanes = LANES.filter((l) => (byLane[l.id]?.length ?? 0) > 0)
-  const dx = compact ? 275 : 375
+  const dx = compact ? 275 : 310
   const startX = -((activeLanes.length - 1) * dx) / 2
 
+  let extra = 0
   activeLanes.forEach((lane, laneIdx) => {
     const items = byLane[lane.id] ?? []
     items.sort((a, b) => {
@@ -317,11 +185,12 @@ function computeLanePositions(nodes: any[], compact?: boolean): { positions: Rec
       return ca !== cb ? ca - cb : String(a.hostname || a.id).localeCompare(String(b.hostname || b.id))
     })
 
-    const baseX = startX + laneIdx * dx
-    const maxPerCol = items.length > 10 ? 8 : 6
+    const baseX = startX + laneIdx * dx + extra
+    const maxPerCol = Math.max(3, Math.ceil(Math.sqrt(items.length)))
     const cols = Math.ceil(items.length / maxPerCol)
-    const colGap = 148
-    const rowGap = compact ? 86 : 102
+    const colGap = 182
+    extra += (cols - 1) * colGap
+    const rowGap = compact ? 100 : 116
 
     items.forEach((n, idx) => {
       const col = Math.floor(idx / maxPerCol)
@@ -340,10 +209,13 @@ function buildCytoscapeElements(
   rawData: any,
   selectedService: string | null | undefined,
   smartMode: boolean,
-  showAttackPaths: boolean,
+  paths: PathData,
   compact?: boolean,
 ) {
-  const { nodes, edges, clusters } = buildSmartGraph(rawData.nodes ?? [], rawData.edges ?? [], smartMode)
+  const hops=paths.flatMap(p=>p.hops)
+  const anchors=new Set(hops.flatMap(h=>[h.from,h.to]))
+  const pathLinks=new Set(hops.map(h=>linkKey(h.from,h.to)))
+  const { nodes, edges, clusters } = buildSmartGraph(rawData.nodes ?? [], rawData.edges ?? [], smartMode,anchors)
   const { positions, activeLanes } = computeLanePositions(nodes, compact)
   const svc = selectedService ? (rawData.services ?? []).find((s: any) => s.id === selectedService) : null
   const inSvc = new Set<string>(svc?.assets ?? [])
@@ -362,19 +234,8 @@ function buildCytoscapeElements(
     }
   }
 
-  const attackNodeIds = new Set<string>()
-  for (const n of nodes) {
-    const tags: string[] = n.tags ?? []
-    if (
-      n.id === 'gcp-internet' ||
-      tags.includes('internet-exposed') ||
-      n.category === 'server' ||
-      n.category === 'workload' ||
-      n.category === 'process' ||
-      ['compromised', 'suspicious'].includes(n.status)
-    ) {
-      attackNodeIds.add(n.id)
-    }
+  for(const group of clusters.values()){
+    if(group.members.some(m=>inSvc.has(m.id)))inSvc.add(group.id)
   }
 
   for (const n of nodes) {
@@ -413,19 +274,10 @@ function buildCytoscapeElements(
     })
   }
 
-  const ATTACK_RELS = new Set(['exposes', 'hosts_runtime', 'hosted_on_cloud_vm', 'opened_by', 'same_subnet', 'can_reach', 'controls'])
   const useFastStraight = edges.length > 75
 
   for (const e of edges) {
-    const isAttackEdge =
-      showAttackPaths &&
-      ((e.relation === 'exposes') ||
-        (e.relation === 'hosts_runtime') ||
-        (e.relation === 'hosted_on_cloud_vm') ||
-        (e.relation === 'opened_by') ||
-        (e.relation === 'runs_on' && (e.source === 'wl-ops-portal' || e.source.startsWith('proc-'))) ||
-        (ATTACK_RELS.has(e.relation) && attackNodeIds.has(e.source) && attackNodeIds.has(e.target)))
-
+    const isAttackEdge = pathLinks.has(linkKey(e.source,e.target)) || pathLinks.has(linkKey(e.target,e.source))
     const faded = svc && !(inSvc.has(e.source) || inSvc.has(e.target))
     els.push({
       data: {
@@ -448,20 +300,20 @@ function buildCytoscapeElements(
   return { els, clusters, visibleNodes: nodes.length, visibleEdges: edges.length }
 }
 
-const FONT = 'Inter, Segoe UI, system-ui, sans-serif'
+const FONT = 'Albert Sans Variable, Segoe UI, system-ui, sans-serif'
 const STYLE: any[] = [
   {
     selector: 'node.swimlane',
     style: {
-      'background-color': '#101424',
+      'background-color': '#1d1d1d',
       'background-opacity': 0.72,
-      'border-color': '#232c48',
+      'border-color': '#393939',
       'border-width': 1,
       shape: 'round-rectangle',
       padding: '28px',
       label: 'data(label)',
-      color: '#7c8aa8',
-      'font-size': 10.5,
+      color: '#bcb6bb',
+      'font-size': 14,
       'font-weight': 700,
       'font-family': FONT,
       'text-valign': 'top',
@@ -486,7 +338,7 @@ const STYLE: any[] = [
       height: 'data(size)',
       label: 'data(label)',
       color: '#e2e8f0',
-      'font-size': 11,
+      'font-size': 15,
       'font-weight': 500,
       'font-family': FONT,
       'text-valign': 'bottom',
@@ -502,11 +354,11 @@ const STYLE: any[] = [
   {
     selector: 'node.server',
     style: {
-      'font-size': 12.5,
+      'font-size': 16,
       'font-weight': 700,
       color: '#ffffff',
       'border-width': 3,
-      'underlay-color': '#8b5cf6',
+      'underlay-color': '#8d5cfc',
       'underlay-padding': 8,
       'underlay-opacity': 0.22,
       'underlay-shape': 'round-rectangle',
@@ -515,7 +367,7 @@ const STYLE: any[] = [
   {
     selector: 'node.workload',
     style: {
-      'font-size': 11.5,
+      'font-size': 15,
       'font-weight': 700,
       color: '#a7f3d0',
       'border-width': 2.5,
@@ -547,7 +399,7 @@ const STYLE: any[] = [
   {
     selector: 'node:selected',
     style: {
-      'overlay-color': '#8b5cf6',
+      'overlay-color': '#8d5cfc',
       'overlay-opacity': 0.24,
       'overlay-padding': 8,
     },
@@ -556,7 +408,7 @@ const STYLE: any[] = [
     selector: 'edge',
     style: {
       width: 'data(w)',
-      'line-color': '#2c3759',
+      'line-color': '#575354',
       'target-arrow-shape': 'triangle',
       'target-arrow-color': '#3b4975',
       'arrow-scale': 0.75,
@@ -569,9 +421,9 @@ const STYLE: any[] = [
     selector: 'edge.flow',
     style: {
       'line-style': 'dashed',
-      'line-dash-pattern': [6, 4],
-      'line-color': '#38bdf8',
-      'target-arrow-color': '#38bdf8',
+      'line-dash-pattern': [3, 6],
+      'line-color': '#ab8cff',
+      'target-arrow-color': '#ab8cff',
       opacity: 0.5,
     },
   },
@@ -635,24 +487,29 @@ const FILTERS = [
 
 export function EnterpriseGraph({
   onSelect,
+  paths,
+  graph,
   selectedService,
   className,
   compact,
 }: {
+  graph?: {nodes:unknown[];edges:unknown[]}
+  paths?: PathData
   onSelect?: (id: string) => void
   selectedService?: string | null
   className?: string
   compact?: boolean
 }) {
   // Throttled to 2500ms so background telemetry never causes frame drops
-  const { data, loading } = useApi('/api/graph', ['graph', 'reset'], 2500)
+  const { data: fetched, loading } = useApi(graph ? null : '/api/graph', ['graph', 'reset'], 2500)
+  const data=graph??fetched
   const ref = React.useRef<HTMLDivElement>(null)
   const cy = React.useRef<Core | null>(null)
   const selectRef = React.useRef(onSelect)
   selectRef.current = onSelect
 
   const [smartMode, setSmartMode] = React.useState(true)
-  const [showAttackPaths, setShowAttackPaths] = React.useState(true)
+  const [showAttackPaths, setShowAttackPaths] = React.useState(false)
   const [activeCluster, setActiveCluster] = React.useState<ClusterGroup | null>(null)
   const clustersRef = React.useRef<Map<string, ClusterGroup>>(new Map())
   const sigRef = React.useRef<string>('')
@@ -677,7 +534,8 @@ export function EnterpriseGraph({
       motionBlur: false,
     })
     cy.current = c
-    ;(window as any).__cy = c
+    if(import.meta.env.DEV) Object.assign(window,{__cy:c})
+    sigRef.current = ''
 
     c.on('tap', 'node', (evt) => {
       const target = evt.target as NodeSingular
@@ -704,7 +562,7 @@ export function EnterpriseGraph({
         })
       })
       const p = n.renderedPosition()
-      setTip({ x: p.x, y: p.y, n: n.data('raw'), edges: n.connectedEdges().length })
+      setTip({ x: Math.min(p.x,c.width()-285), y: Math.min(p.y,c.height()-200)+(c.container()?.offsetTop??0), n: n.data('raw'), edges: n.connectedEdges().length })
     })
 
     c.on('mouseout', 'node', () => {
@@ -718,6 +576,7 @@ export function EnterpriseGraph({
     c.on('pan zoom', () => setTip(null))
 
     return () => {
+      if(import.meta.env.DEV) Reflect.deleteProperty(window,"__cy")
       c.destroy()
       cy.current = null
     }
@@ -728,19 +587,25 @@ export function EnterpriseGraph({
     const c = cy.current
     if (!c || !data) return
 
-    const built = buildCytoscapeElements(data, selectedService, smartMode, showAttackPaths, compact)
+    const built = buildCytoscapeElements(data, selectedService, smartMode, showAttackPaths && paths ? paths : [], compact)
     clustersRef.current = built.clusters
+    setActiveCluster(old=>old ? built.clusters.get(old.id)??null : null)
     setCounts({ visible: built.visibleNodes, total: data.nodes?.length ?? 0 })
 
     const sig = JSON.stringify({
       smartMode,
       showAttackPaths,
       selectedService,
+      assets: built.els.map(e=>[e.data.label,e.data.meta,e.data.raw?.software?.risk_score]),
       nodes: built.els.filter((e) => !e.data.source).map((e) => `${e.data.id}:${e.data.status}:${e.classes}`),
       edges: built.els.filter((e) => e.data.source).map((e) => `${e.data.id}:${e.classes}`),
     })
-    if (sig === sigRef.current) return
+    if (sig === sigRef.current) {
+      c.batch(()=>{for(const el of built.els)if(el.data.raw && el.data.id)c.getElementById(el.data.id).data('raw',el.data.raw)})
+      return
+    }
     const modeChanged = !sigRef.current.includes(`"smartMode":${smartMode}`)
+    const overlayChanged = !sigRef.current.includes(`"showAttackPaths":${showAttackPaths}`)
     const firstRender = sigRef.current === ''
     sigRef.current = sig
 
@@ -749,10 +614,10 @@ export function EnterpriseGraph({
       c.add(built.els)
     })
 
-    if (firstRender || modeChanged) {
-      c.fit(undefined, compact ? 24 : 58)
+    if (firstRender || modeChanged || overlayChanged) {
+      c.fit(undefined, compact ? 24 : 30)
     }
-  }, [data, selectedService, smartMode, showAttackPaths, compact])
+  }, [data, selectedService, smartMode, showAttackPaths, compact, paths])
 
   // Apply category pill filters
   React.useEffect(() => {
@@ -766,7 +631,7 @@ export function EnterpriseGraph({
         e.toggleClass('hidden', e.source().hasClass('hidden') || e.target().hasClass('hidden'))
       })
     })
-  }, [hidden, data, smartMode])
+  }, [hidden, data, smartMode, showAttackPaths, paths, selectedService])
 
   const doSearch = (v: string) => {
     setQ(v)
@@ -794,18 +659,18 @@ export function EnterpriseGraph({
   }
 
   return (
-    <div className={cn('relative overflow-hidden bg-[#0b0e18]', className)}>
-      <div ref={ref} className="h-full w-full" data-testid="enterprise-graph" />
+    <div className={cn('relative flex flex-col overflow-hidden bg-[#111111]', className)}>
+      <div ref={ref} className="relative min-h-0 w-full flex-1" data-testid="enterprise-graph" />
       {loading && !data && <div className="absolute inset-0 grid place-items-center"><Spinner /></div>}
 
       {!compact && (
-        <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5">
+        <div className="order-first z-10 flex shrink-0 items-center gap-2 overflow-x-auto p-3 pr-16 whitespace-nowrap [&>*]:shrink-0">
           <label className="flex items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900/95 px-2.5 py-1 text-xs text-ink-300 shadow-md focus-within:border-accent">
             <Search className="size-3.5 text-ink-400" />
             <input
               value={q}
               onChange={(e) => doSearch(e.target.value)}
-              placeholder="Search VM, host, IP, port…"
+              placeholder="Search name or IP…"
               aria-label="Search graph"
               className="w-44 bg-transparent text-ink-100 outline-none placeholder:text-ink-500"
             />
@@ -819,29 +684,31 @@ export function EnterpriseGraph({
               setSmartMode((v) => !v)
             }}
             className={cn(
-              'flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-md transition-colors',
+              'flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[13px] font-semibold shadow-md transition-colors',
               smartMode
                 ? 'border-accent/50 bg-accent/20 text-ink-100'
                 : 'border-ink-700 bg-ink-900/95 text-ink-300 hover:text-ink-100',
             )}
           >
             <Layers className="size-3.5 text-accent" />
-            {smartMode ? `Smart Architecture (${counts.visible})` : `All Nodes (${counts.total})`}
+            {smartMode ? `Grouped (${counts.visible})` : `All Nodes (${counts.total})`}
           </button>
 
           {/* Highlight Attack Paths Toggle */}
           <button
             type="button"
+            aria-pressed={showAttackPaths}
+            disabled={!paths?.length}
             onClick={() => setShowAttackPaths((v) => !v)}
             className={cn(
-              'flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-md transition-colors',
+              'flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[13px] font-semibold shadow-md transition-colors',
               showAttackPaths
                 ? 'border-crit/50 bg-crit/15 text-crit'
                 : 'border-ink-700 bg-ink-900/95 text-ink-400 hover:text-ink-200',
             )}
           >
             <Zap className="size-3" />
-            Attack Paths
+            Highlight paths
           </button>
 
           <span className="mx-0.5 h-4 w-px bg-ink-750" />
@@ -855,7 +722,7 @@ export function EnterpriseGraph({
                 aria-pressed={!off}
                 onClick={() => setHidden((h) => { const n = new Set(h); off ? n.delete(f.id) : n.add(f.id); return n })}
                 className={cn(
-                  'cursor-pointer rounded-md border px-2 py-1 text-[11px] transition-colors',
+                  'cursor-pointer rounded-md border px-2 py-1 text-[13px] transition-colors',
                   off ? 'border-ink-750 bg-ink-900/80 text-ink-500 line-through' : 'border-ink-700 bg-ink-900/90 text-ink-200 hover:border-accent/50',
                 )}
               >
@@ -867,7 +734,7 @@ export function EnterpriseGraph({
       )}
 
       {/* Zoom & Fit Controls */}
-      <div className="absolute right-3 top-3 z-10 flex flex-col gap-1">
+      <div className="absolute right-2 top-2 z-10 flex flex-col gap-1 bg-ink-950 rounded-lg">
         {[
           { i: <Plus className="size-3.5" />, f: () => zoom(1.25), l: 'Zoom in' },
           { i: <Minus className="size-3.5" />, f: () => zoom(0.8), l: 'Zoom out' },
@@ -892,9 +759,9 @@ export function EnterpriseGraph({
           <div className="flex items-start justify-between gap-2 border-b border-ink-750 pb-2">
             <div>
               <div className="text-xs font-bold text-ink-100">{activeCluster.hostname}</div>
-              <div className="text-[11px] text-ink-400">{activeCluster.members.length} grouped CIs · click any member to inspect</div>
+              <div className="text-[13px] text-ink-400">{activeCluster.members.length} grouped assets · click any member to inspect</div>
             </div>
-            <button type="button" onClick={() => setActiveCluster(null)} className="cursor-pointer text-ink-400 hover:text-ink-100">
+            <button type="button" onClick={() => setActiveCluster(null)} aria-label="Close group" className="cursor-pointer text-ink-400 hover:text-ink-100">
               <X className="size-4" />
             </button>
           </div>
@@ -907,8 +774,8 @@ export function EnterpriseGraph({
                 className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-ink-800 bg-ink-850/80 px-2.5 py-1.5 text-left text-xs hover:border-accent/50"
               >
                 <div className="min-w-0">
-                  <div className="truncate font-mono text-[11.5px] text-ink-100">{m.hostname}</div>
-                  <div className="text-[10px] text-ink-400">{m.ip ?? m.asset_type}</div>
+                  <div className="truncate font-mono text-[14px] text-ink-100">{m.hostname}</div>
+                  <div className="text-xs text-ink-400">{m.ip ?? m.asset_type}</div>
                 </div>
                 <Badge tone={m.status === 'healthy' ? 'ok' : 'warn'}>{m.software?.gcp_status ?? m.status}</Badge>
               </button>
@@ -958,8 +825,8 @@ function NodeTip({ tip }: { tip: { x: number; y: number; n: any; edges: number }
           </div>
         ))}
       </div>
-      <div className="mt-2 text-[10px] text-accent">
-        {n.isCluster ? `Click to expand ${n.members.length} grouped CIs` : 'Click to open full CI dossier'}
+      <div className="mt-2 text-xs text-accent">
+        {n.isCluster ? `Click to expand ${n.members.length} grouped assets` : 'Click to open full CI dossier'}
       </div>
     </div>
   )
@@ -967,14 +834,14 @@ function NodeTip({ tip }: { tip: { x: number; y: number; n: any; edges: number }
 
 export function GraphLegend() {
   const items = [
-    { label: 'Defended Host', color: '#8b5cf6' },
+    { label: 'Defended Host', color: '#8d5cfc' },
     { label: 'Crown Jewel', color: '#10b981' },
     { label: 'GCP Compute', color: '#818cf8' },
-    { label: 'VM Fleet Cluster', color: '#f59e0b' },
+    { label: 'Network flow', color: '#ab8cff' },
     { label: 'Exposed / Compromised', color: '#f43f5e' },
   ]
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-300">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-ink-300">
       {items.map((it) => (
         <span key={it.label} className="flex items-center gap-1.5">
           <span className="size-2.5 rounded-[3px] border-2" style={{ borderColor: it.color, background: `${it.color}22` }} />
@@ -984,7 +851,7 @@ export function GraphLegend() {
       <span className="hidden h-3 w-px bg-ink-700 md:inline-block" />
       <span className="flex items-center gap-1.5">
         <span className="h-0 w-4 border-t-2 border-dashed border-[#f43f5e]" />
-        Attack / Exposure Path
+        Predicted path link
       </span>
       <span className="flex items-center gap-1.5">
         <span className="h-0 w-4 border-t-2 border-[#3b4975]" />

@@ -17,7 +17,7 @@ from langgraph.types import RetryPolicy, interrupt
 
 from .. import llm, policy
 from ..agents.common import AgentInsight, think
-from ..db import AgentVersion, Alert, Asset, Vulnerability, get_setting, session_scope, set_setting, utcnow
+from ..db import AgentVersion, Alert, Asset, Vulnerability, session_scope, utcnow
 from ..events import bus
 from ..graphsvc import business_impact
 from ..runtime import MissionCancelled, MissionRuntime
@@ -729,94 +729,19 @@ def n_assure(rt: MissionRuntime, st: MissionState) -> dict[str, Any]:
 
 def n_factory_live(rt: MissionRuntime, st: MissionState) -> dict[str, Any]:
     from ..agents import adaptive
-    status = rt.tool("factory.detect_capability_gaps", adaptive.adaptive_status, execution=EXEC, pace=0.12,
-                     summarize=lambda s: {"gaps": [g["id"] for g in s["capability_gaps"]], "parse_coverage": s["telemetry_parse_coverage"]})
-    gaps = status["capability_gaps"]
-    if not gaps:
-        _clock(rt, "agent_factory")
-        return {"factory": {"status": "no_gap", "gaps": [], "telemetry_parse_coverage": status["telemetry_parse_coverage"],
-                            "insight": think(rt, "recursive-agent-factory", "Evaluate specialist capability gaps.", status,
-                                             AgentInsight(summary=f"All {status['generated_specialists_active']} generated specialists active; "
-                                                                  f"telemetry parse coverage {status['telemetry_parse_coverage']}% — no unparsed gaps.",
-                                                          rationale=status["generated_names"] or ["Core coverage 100%"],
-                                                          recommendations=["Continue monitoring for schema drift or new cloud log formats"],
-                                                          risk="low"))}}
-    target = gaps[0]["id"]
-    syn = adaptive.synthesize_specialist(target_gap=target, mission_id=rt.mission_id, rt=rt)
-    rt.evidence(
-        f"Recursive Agent Factory synthesized {syn['name']} v{syn['version']}: "
-        f"{syn['fixtures_passed']}/{syn['fixtures_total']} sandbox fixtures PASS, parse coverage {syn['coverage_before']}% -> {syn['coverage_after']}%",
-        execution="sandbox",
-        result="pass" if syn["ok"] else "fail",
-        data=syn,
-    )
+
+    status = adaptive.adaptive_status()
     _clock(rt, "agent_factory")
     return {"factory": {
-        "status": "passed" if syn["ok"] else "failed",
-        "registry_id": syn["registry_id"],
-        "name": syn["name"],
-        "version": syn["version"],
-        "fixtures": syn["fixtures_total"],
-        "replayed": syn["replayed"],
-        "parsed": syn["parsed"],
-        "coverage_before": syn["coverage_before"],
-        "coverage_after": syn["coverage_after"],
-        "insight": think(
-            rt,
-            "recursive-agent-factory",
-            "Summarise specialist synthesis, sandbox isolation, and telemetry replay.",
-            syn,
-            AgentInsight(
-                summary=f"Synthesized & activated {syn['name']} v{syn['version']}: passed AST security check and "
-                        f"{syn['fixtures_passed']}/{syn['fixtures_total']} isolated sandbox tests; replayed {syn['parsed']}/{syn['replayed']} frames "
-                        f"({syn['coverage_before']}% -> {syn['coverage_after']}% coverage).",
-                rationale=[
-                    f"Gap closed: {gaps[0]['title']}",
-                    f"Isolated python -I -S PEP 578 harness verified zero network/filesystem egress",
-                    f"Discovered +{syn['new_edges']} cloud flow dependency edges",
-                ],
-                recommendations=["Monitor newly parsed cloud VPC flows for east-west lateral movement"],
-                risk="low",
-            ),
-        ),
+        "status": "review_required" if status["capability_gaps"] else "no_gap",
+        "gaps": status["capability_gaps"],
+        "telemetry_parse_coverage": status["telemetry_parse_coverage"],
     }}
 
 
 def n_learn(rt: MissionRuntime, st: MissionState) -> dict[str, Any]:
-    from ..agents import adaptive
     th = st["threats"]
-    inc = th.get("incident") or {}
     out: dict[str, Any] = {"replay": st.get("factory")}
-    if th.get("findings"):
-        q = workload.quarantine_records()
-        regs = [r.rsplit("\\", 1)[-1] for r in inc.get("registry", [])]
-        new = {"ips": inc.get("c2_ips", []), "sha256": [r["sha256"] for r in q], "paths": inc.get("files", []), "autoruns": regs}
-        cur = detect.ioc_watchlist()
-        merged = {k: sorted(set(cur.get(k, [])) | set(v)) for k, v in new.items()}
-        added = {k: sorted(set(merged[k]) - set(cur.get(k, []))) for k in merged}
-        set_setting("ioc_watchlist", merged)
-        n_added = sum(len(v) for v in added.values())
-        with session_scope() as s:
-            prev = s.query(AgentVersion).filter(AgentVersion.name == "learned-ioc-detector").order_by(AgentVersion.id.desc()).first()
-            if n_added or prev is None:
-                major, minor = (prev.version.split(".")[:2] if prev else ("1", "-1"))
-                ver = f"{major}.{int(minor) + 1}.0"
-                for old in s.query(AgentVersion).filter(AgentVersion.name == "learned-ioc-detector", AgentVersion.status == "active").all():
-                    old.status = "superseded"
-                rule = {"rule": "HD-010", "match": merged, "action": "raise critical detection, trigger autonomous mission"}
-                code = json.dumps(rule, indent=2)
-                s.add(AgentVersion(name="learned-ioc-detector", version=ver, kind="generated", status="active",
-                                   description=f"Detector evolved from mission {rt.mission_id}: watches {sum(len(v) for v in merged.values())} learned IOCs",
-                                   capabilities=["ioc_match_network", "ioc_match_file_hash", "ioc_match_autorun"], permissions=["host:read"],
-                                   spec={"iocs_added": added, "source_mission": rt.mission_id}, code=code,
-                                   code_sha256=hashlib.sha256(code.encode()).hexdigest(), validation={"static": "PASS", "schema": "PASS"},
-                                   generated_by="defense-orchestrator", mission_id=rt.mission_id, activated_at=utcnow(),
-                                   metrics={"iocs": sum(len(v) for v in merged.values())}))
-                out["detector_version"] = ver
-                bus.publish("registry", {"name": "learned-ioc-detector", "version": ver})
-        out["iocs_added"] = added
-        out["watchlist_size"] = sum(len(v) for v in merged.values())
-        rt.evidence(f"Learned {n_added} new IOC(s); detector watchlist now {out['watchlist_size']} indicators", execution=EXEC, result="info", data=added)
     detected = th.get("detected_at")
     t_contain = (st.get("containment") or {}).get("verified_at")
     t_recover = (st.get("assurance") or {}).get("passed_at")
@@ -826,19 +751,6 @@ def n_learn(rt: MissionRuntime, st: MissionState) -> dict[str, Any]:
                       "time_to_recover_s": round(t_recover - detected, 1) if (t_recover and detected) else None,
                       "human_approvals": waited,
                       "mission_elapsed_s": round(time.time() - rt.started, 1)}
-    techniques = sorted({f["rule"] for f in th.get("findings", [])})
-    adaptive_state = rt.tool(
-        "adaptive.tune_autonomy_weights",
-        lambda: adaptive.record_adaptation(
-            event=f"Mission {rt.mission_id} self-adaptive calibration",
-            detail=f"Assurance {(st.get('assurance') or {}).get('overall', 'PASS')} · {len(techniques)} rule weights calibrated",
-            techniques=techniques,
-            mttd_s=th.get("mttd_s"),
-        ),
-        execution=EXEC,
-        pace=0.1,
-    )
-    out["adaptive"] = adaptive_state
     with session_scope() as s:
         open_v = [v.title for v in s.query(Vulnerability).filter(Vulnerability.status == "open").order_by(Vulnerability.cvss.desc()).limit(4).all()]
     lessons = []
@@ -846,14 +758,11 @@ def n_learn(rt: MissionRuntime, st: MissionState) -> dict[str, Any]:
         lessons.append("Weak shared admin credential was guessed: keep lockout enabled and move to SSO/MFA")
     lessons += [f"Posture: {t}" for t in open_v]
     out["lessons"] = lessons
-    fac_name = (st.get("factory") or {}).get("name")
-    out["insight"] = think(rt, "defense-orchestrator", "Summarise what the platform learned and adapted.", out,
-                           AgentInsight(summary=(f"Self-Adaptive Evolution complete: "
-                                                 + (f"specialist {fac_name} active; " if fac_name else "")
-                                                 + (f"IOC detector v{out.get('detector_version')} ({out.get('watchlist_size')} indicators); " if out.get("detector_version") else "")
-                                                 + f"confidence threshold calibrated to {adaptive_state['confidence_threshold']}."),
-                                        rationale=lessons, recommendations=lessons[:3], risk="low"))
-    _clock(rt, "learning")
+    out["insight"] = think(
+        rt, "defense-orchestrator", "Summarise the mission outcomes for capability review.", out,
+        AgentInsight(summary="Mission outcomes recorded for review.",
+                     rationale=lessons, recommendations=lessons[:3], risk="low"),
+    )
     return {"improvement": out}
 
 

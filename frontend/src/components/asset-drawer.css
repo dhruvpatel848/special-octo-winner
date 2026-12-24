@@ -1,0 +1,56 @@
+.asset-sheet {height:100dvh}
+.asset-sheet h2 {white-space:normal;overflow-wrap:anywhere}
+.asset-sheet [aria-label=Close] {display:grid;place-items:center;min-width:44px;min-height:44px}
+.asset-inspector {font-size:15px;overflow-wrap:anywhere;container-type:inline-size}
+.asset-inspector svg {flex:none}
+.asset-inspector :is(button,summary) {cursor:pointer;min-height:44px}
+.asset-inspector button:disabled {cursor:default}
+.asset-inspector :is(summary,h3,.asset-risk,.asset-sources,.asset-line,.asset-search,.asset-connection,.asset-back,.asset-sources button,.asset-line button) {display:flex;align-items:center;gap:10px}
+.asset-inspector summary {list-style:none;justify-content:space-between;font-weight:550}
+.asset-inspector summary::-webkit-details-marker {display:none}
+.asset-inspector details[open]>summary>svg:last-child {transform:rotate(90deg)}
+.asset-inspector h3 {font-size:18px;font-weight:600;flex-wrap:wrap}
+.asset-inspector p,.asset-inspector small,.asset-line>span:first-child {color:var(--color-ink-300);font-size:14px}
+.asset-inspector small {display:block;font-weight:400;margin-top:3px}
+.asset-inspector p {margin-block:5px}
+.asset-inspector summary.asset-risk {justify-content:flex-start;font-weight:400;border-radius:16px;padding:20px;background:linear-gradient(115deg,var(--color-ink-750),var(--color-ink-850))}
+.asset-risk>div+div {margin-left:10px}
+.asset-meter {display:grid;place-content:center;flex:none;position:relative;text-align:center;line-height:1.1;width:108px;aspect-ratio:1}
+.asset-meter svg {position:absolute;inset:0;fill:none;stroke:var(--color-ink-600);stroke-width:6;transform:rotate(-90deg)}
+.asset-meter circle+circle {stroke:var(--color-accent);stroke-linecap:round}
+.asset-meter strong {font-size:31px;font-weight:650}
+.asset-meter small {font-size:12px}
+.asset-inspector .asset-gaps {color:var(--color-info);margin-top:12px}
+.asset-inspector .asset-tabs {margin-top:18px;display:grid;grid-template-columns:repeat(4,auto);padding:4px;background:var(--color-ink-950)}
+.asset-tabs button {padding:8px 4px}
+.asset-tabs button span {margin-left:4px;color:var(--color-ink-300)}
+.asset-tabs button[data-state=active] span,.asset-inspector summary:hover,.asset-back,.asset-line button,.asset-inspector h3>svg {color:var(--color-accent)}
+.asset-inspector [role=tabpanel]>h3 {margin:22px 0 12px}
+.asset-block {background:var(--color-ink-800);border-radius:13px;padding:15px 18px;margin-bottom:10px;line-height:1.55}
+.asset-block strong {font-weight:550}
+.asset-block summary span:first-child {margin-right:auto}
+.asset-sources {flex-wrap:wrap;margin-top:8px}
+.asset-sources button {color:var(--color-info);font-size:14px;text-align:left}
+.asset-sources button:hover {text-decoration:underline}
+.asset-sources button[aria-pressed] {background:var(--color-ink-800);border-radius:9px;padding:8px 12px;margin-bottom:10px}
+.asset-sources button[aria-pressed=true] {background:var(--color-ink-750);color:var(--color-accent)}
+.asset-inspector .explorer {padding:0}
+.asset-inspector .route-step:disabled {box-shadow:inset 0 0 0 1px var(--color-accent)}
+.asset-search {background:var(--color-ink-950);border-radius:10px;padding:12px 15px;margin-bottom:10px;color:var(--color-ink-300)}
+.asset-search input {min-width:0;width:100%;color:var(--color-ink-100);outline:none}
+.asset-search:focus-within {outline:1px solid var(--color-accent)}
+.asset-connection {width:100%;text-align:left;justify-content:space-between;padding:12px;border-radius:10px}
+.asset-connection:hover {background:var(--color-ink-750)}
+.asset-connection svg {color:var(--color-info)}
+.asset-records {margin-top:22px}
+.asset-records>details {border-top:1px solid var(--color-ink-700);padding:4px 0}
+.asset-line {padding:8px 0;justify-content:space-between;font-size:14px;flex-wrap:wrap}
+@container(max-width:580px){
+  .asset-inspector .asset-tabs {grid-template-columns:repeat(2,1fr)}
+  .asset-inspector summary.asset-risk {padding:12px}
+  .asset-risk>div+div {margin-left:0}
+  .asset-meter {width:86px}
+  .asset-meter strong {font-size:24px}
+  .asset-block {padding:12px}
+  .asset-block summary {flex-wrap:wrap}
+}
