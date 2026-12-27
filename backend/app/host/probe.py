@@ -147,11 +147,13 @@ def process_table() -> dict[int, dict[str, Any]]:
     return out
 
 
-def sockets() -> list[dict[str, Any]]:
+def sockets(*, strict: bool = False) -> list[dict[str, Any]]:
     out = []
     try:
         conns = psutil.net_connections(kind="inet")
     except psutil.AccessDenied:
+        if strict:
+            raise
         conns = []
     for c in conns:
         out.append({

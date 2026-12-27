@@ -80,6 +80,7 @@ export function ApprovalCard({ a, compact }: { a: Approval; compact?: boolean })
           {(!review || compact) && <p className="mt-1 text-[13px] text-ink-300">{a.description}</p>}
           {review && <div className="my-3 space-y-2 text-sm [overflow-wrap:anywhere]">
             <p>{a.id} · Requested by {a.payload.requested_by}</p>
+            {a.status==="pending" && a.payload.expires_at && <p>Review by {new Date(a.payload.expires_at).toLocaleString()}</p>}
             {a.payload.note && <p>Requester note · {a.payload.note}</p>}
             {!compact && <Impact plan={a.payload as Plan}/>}
             {own && a.status==='pending' && <p className="text-warn">Another reviewer must decide your request.</p>}

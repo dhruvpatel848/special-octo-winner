@@ -10,6 +10,8 @@ from app import connection_http
 
 
 def start(directory, credential):
+    from oidc_receiver import Issuer
+    issuer = Issuer(directory, credential)
     bucket = "arn:aws:s3:::logs-bucket"
     sql = "/subscriptions/12345678-1234-1234-1234-123456789abc/resourceGroups/infra/providers/Microsoft.Sql/servers/main/databases/orders-db"
     firewall = "//compute.googleapis.com/projects/project-test/global/firewalls/edge-rule"
@@ -31,6 +33,8 @@ def start(directory, credential):
             self.wfile.write(data)
 
         def do_GET(self):
+            if self.path.startswith("/oidc/"):
+                return issuer.respond(self)
             path=urlsplit(self.path).path
             if path.endswith("/Microsoft.Security/alerts"):
                 vm=path.split("/providers/")[0]+"/resourceGroups/infra/providers/Microsoft.Compute/virtualMachines/az-test"
@@ -68,6 +72,8 @@ def start(directory, credential):
             self.reply("Bearer", {"result":[{"sys_id":"ci-1","name":"billing.internal"}]})
 
         def do_POST(self):
+            if self.path.startswith("/oidc/"):
+                return issuer.respond(self)
             if self.headers.get("X-Amz-Target")=="Logs_20140328.FilterLogEvents":
                 query=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 assert query["logGroupName"]=="/aws/flow" and "/logs/aws4_request" in self.headers["Authorization"]

@@ -15,7 +15,7 @@ from .db import AuditEvent, Evidence, dumps, session_scope, utcnow
 
 class EventBus:
     def __init__(self) -> None:
-        self.clients: set[WebSocket] = set()
+        self.clients: dict[WebSocket, Any] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
         self.lock = threading.Lock()
         self.seq = 0
@@ -23,22 +23,29 @@ class EventBus:
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
 
-    async def connect(self, ws: WebSocket) -> None:
+    async def connect(self, ws: WebSocket, principal=None) -> None:
         await ws.accept()
-        self.clients.add(ws)
+        self.clients[ws] = principal
 
     def disconnect(self, ws: WebSocket) -> None:
-        self.clients.discard(ws)
+        self.clients.pop(ws, None)
 
     async def _broadcast(self, msg: str) -> None:
         dead = []
-        for ws in list(self.clients):
+        from .access import access
+        for ws, principal in list(self.clients.items()):
             try:
-                await ws.send_text(msg)
+                if principal is not None and await asyncio.to_thread(access.authenticate, ws) != principal:
+                    if ws in self.clients:
+                        self.disconnect(ws)
+                        await ws.close(code=1008)
+                    continue
+                if ws in self.clients:
+                    await ws.send_text(msg)
             except Exception:
                 dead.append(ws)
         for ws in dead:
-            self.clients.discard(ws)
+            self.clients.pop(ws, None)
 
     def publish(self, topic: str, data: dict[str, Any]) -> None:
         """Thread-safe publish of a transient (non-persisted) message."""

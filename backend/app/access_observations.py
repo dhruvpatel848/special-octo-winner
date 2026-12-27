@@ -112,5 +112,5 @@ def summary(db, source_model, now):
     sources = db.query(source_model,Snapshot).outerjoin(Snapshot,Snapshot.source==source_model.id).filter(
         source_model.provider.in_(LABELS)).order_by(source_model.name)
     return [dict(name=s.name, provider=LABELS[s.provider], observed=s.last_success.isoformat()+"Z" if s.last_success else None, counts=data.counts if data else {},
-                 state="Failed" if s.error else "Paused" if not s.enabled else "Pending" if not data or not s.last_success
-                 else "Stale" if now-s.last_success>timedelta(minutes=s.interval+5) else "Synced") for s,data in sources]
+                 state="Pending" if not data and s.collection_status(now)=="Synced" else s.collection_status(now))
+            for s,data in sources]

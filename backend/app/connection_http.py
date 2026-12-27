@@ -1,5 +1,6 @@
 """Read-only connector transport. No redirects, ambient credentials or proxy inheritance."""
 import base64
+from email.utils import parsedate_to_datetime
 import http.client
 import ipaddress
 import json
@@ -12,6 +13,21 @@ from urllib.parse import urlencode, urlsplit
 
 class ConnectionFailure(Exception):
     """Only fixed messages safe for administrators."""
+
+
+class RateLimited(ConnectionFailure):
+    def __init__(self, retry_after=None):
+        super().__init__("Rate limit reached. Check the next scheduled retry or increase the interval.")
+        self.delay = 0
+        if retry_after:
+            try:
+                self.delay = int(retry_after)
+            except ValueError:
+                try:
+                    self.delay = int(parsedate_to_datetime(retry_after).timestamp()-time.time())+1
+                except (TypeError, ValueError, OverflowError, OSError):
+                    pass
+        self.delay = min(86400,max(0,self.delay))
 
 
 class PermissionDenied(ConnectionFailure):
@@ -63,7 +79,7 @@ def exchange(url, method, headers, data, timeout):
             if response.status == 403:
                 raise PermissionDenied("Access denied. Check the credential and read permissions.")
             if response.status == 429:
-                raise ConnectionFailure("Rate limit reached. Increase the sync interval.")
+                raise RateLimited(response.getheader("Retry-After"))
             if not 200 <= response.status < 300:
                 raise ConnectionFailure(f"API returned HTTP {response.status}. Check the base URL and service availability.")
             limit = 8 * 1024 * 1024

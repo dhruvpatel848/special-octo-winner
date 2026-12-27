@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/misc'
 
 type Session = {
+  sso?:boolean
   passwords?:boolean
   production: boolean
   authenticated: boolean
@@ -62,7 +63,11 @@ export function SessionGate({children}:{children:ReactNode}) {
       {children}
     </Context.Provider>
   }
-  if(session?.passwords)return <SignIn/>
+  const sso=<>
+    {new URLSearchParams(location.search).get('sso')==='denied' && <p role="alert" className="text-warn">SSO denied. Check your group assignment or contact your administrator.</p>}
+    {session?.sso && <Button type="button" className="w-full" variant="outline" onClick={()=>location.assign('/api/auth/oidc/start')}>Continue with SSO</Button>}
+  </>
+  if(session?.passwords)return <SignIn sso={sso}/>
   return <main className="access-page">
     <form className="space-y-5" onSubmit={async e=>{
       e.preventDefault()
@@ -78,7 +83,7 @@ export function SessionGate({children}:{children:ReactNode}) {
       } catch(e){setError((e as Error).message);setBusy(false)}
     }}>
       <img className="aegis-brand" alt="" src="/favicon.svg"/>
-      <h1>Sign in to Emberwatch</h1>
+      <h1>Sign in to Emberwatch</h1>{sso}
       {error&&<p role="alert" className="text-warn">{error}</p>}
       {!session ? error ? <Button type="button" onClick={()=>location.reload()}>Retry</Button>:<Spinner/>:<>
         <label className="grid gap-2">Workspace access token<Input required type="password" name="token" autoComplete="current-password"/></label>

@@ -13,7 +13,10 @@ DB = "cyberdefense.db"
 
 
 def migrate():
-    from app.db import init_db
+    from app.db import init_db, engine
+    if Path(engine.url.database).resolve() != (ROOT / DB).resolve():
+        raise RuntimeError("Migration target differs from configured database")
+    # The connect hook rejects newer databases before WAL or schema changes.
     init_db()
     with closing(sqlite3.connect(ROOT / DB)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -71,6 +74,10 @@ def restore(root, src, key):
         with closing(sqlite3.connect(Path(wd) / DB)) as db, db:
             if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='browser_sessions'").fetchone():
                 db.execute("DELETE FROM browser_sessions")
+            if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='oidc_grants'").fetchone():
+                db.execute("DELETE FROM oidc_grants")
+            if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='scim_directory'").fetchone():
+                db.execute("UPDATE scim_directory SET token_hash=NULL, revision=revision+1")
         for item in Path(wd).iterdir():
             item.rename(root / item.name)
 

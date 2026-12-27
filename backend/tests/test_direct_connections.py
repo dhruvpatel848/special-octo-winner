@@ -78,7 +78,23 @@ def test_connection_lifecycle(api, monkeypatch):
     monkeypatch.setattr(http,"exchange",lambda *args:{"unexpected":secret})
     assert api(f"/{key}/sync?revision=4").status_code==502
     assert secret not in api().text and api().json()["connections"][0]["error"]
+    with session_scope() as db:
+        current = db.get(c.Source,key)
+        before = current.last_success
+        health = c.collection_summary(db,utcnow())[0]
+        assert health["state"]=="Failed" and health["failures"]==1 and health["failed_since"]
+        assert secret not in str(health) and config["url"] not in str(health)
+    monkeypatch.setattr(http,"exchange",provider)
+    assert api(f"/{key}/sync?revision=4").status_code==200
+    with session_scope() as db:
+        current = db.get(c.Source,key)
+        assert current.last_success > before
+        assert c.collection_summary(db,utcnow())[0]["failures"]==0
+        assert current.collection_status(current.last_success+timedelta(minutes=20))=="Stale"
+        db.query(Asset).filter_by(hostname="inventory-test-host").delete()
     assert api(f"/{key}/delete?revision=4").status_code==200
+    with session_scope() as db:
+        assert db.get(c.CollectionState,key) is None
     assert not api().json()["connections"]
 
 
@@ -265,3 +281,29 @@ def test_vendor_pagination(provider):
     assert len(items)==2 and len(calls)==2
     if provider=="splunk":
         assert items[0]["result"]["event_id"]!=items[1]["result"]["event_id"]
+
+
+def test_throttle_resumes_from_fixed_window(api, monkeypatch):
+    config = dict(name="Throttle check", provider="netbox", url="https://netbox.example.org",
+                  username="", auth="Token", secret=secrets.token_urlsafe(), interval=1, enabled=True)
+    monkeypatch.setattr(http,"exchange",lambda *args:{"results":[]})
+    key=api("/save",config).json()["id"]
+    attempts=[]
+    def download(row, secret, since):
+        attempts.append(since)
+        if len(attempts)==1:
+            raise http.RateLimited("720")
+        return True, {}
+    monkeypatch.setattr(c,"download",download)
+    start=utcnow()
+    assert api(f"/{key}/sync?revision=1").status_code==502
+    with session_scope() as db:
+        row=db.get(c.Source,key)
+        assert row.next_run>=start+timedelta(seconds=720)
+        assert row.last_success is None
+        row.next_run=utcnow()
+    assert c.sync(key,1,"scheduler",True)=={"count":0}
+    assert attempts[0]==attempts[1]
+    with session_scope() as db:
+        assert db.get(c.CollectionState,key).failures==0
+    assert api(f"/{key}/delete?revision=1").status_code==200

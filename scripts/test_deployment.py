@@ -28,6 +28,22 @@ class DeploymentTests(unittest.TestCase):
                 deploy.initialize()
                 self.assertEqual(original, env.read_bytes())
 
+    def test_reject_newer_database_before_any_change(self):
+        with tempfile.TemporaryDirectory() as wd:
+            path = Path(wd) / storage.DB
+            db = sqlite3.connect(path)
+            db.execute("PRAGMA user_version=2")
+            db.close()
+            original = path.read_bytes()
+            env = {**os.environ, "CYBER_DATA_DIR": wd, "DATABASE_URL": "sqlite:///" + path.as_posix(),
+                   "PYTHONPATH": str(deploy.ROOT / "backend")}
+            result = subprocess.run([sys.executable, "-c", "import storage;storage.migrate()"],
+                                    cwd=Path(__file__).parent, env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"Database is newer", result.stderr)
+            self.assertEqual(original, path.read_bytes())
+            self.assertFalse(Path(str(path)+"-wal").exists())
+
     def test_migrations_and_encrypted_archive(self):
         with tempfile.TemporaryDirectory() as wd:
             root = Path(wd) / "original"
@@ -43,6 +59,10 @@ class DeploymentTests(unittest.TestCase):
             try:
                 db.execute("CREATE TABLE browser_sessions (digest TEXT)")
                 db.execute("INSERT INTO browser_sessions VALUES ('old')")
+                db.execute("CREATE TABLE scim_directory (token_hash TEXT, revision INTEGER)")
+                db.execute("INSERT INTO scim_directory VALUES ('old', 4)")
+                db.execute("CREATE TABLE oidc_grants (token TEXT)")
+                db.execute("INSERT INTO oidc_grants VALUES ('old')")
                 db.commit()
             finally:
                 db.close()
@@ -62,6 +82,8 @@ class DeploymentTests(unittest.TestCase):
             try:
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
                 self.assertEqual(db.execute("SELECT count(*) FROM browser_sessions").fetchone(), (0,))
+                self.assertEqual(db.execute("SELECT count(*) FROM oidc_grants").fetchone(), (0,))
+                self.assertEqual(db.execute("SELECT token_hash,revision FROM scim_directory").fetchone(), (None,5))
                 self.assertIn("idx_alert_time", [r[1] for r in db.execute("PRAGMA index_list(alerts)")])
             finally:
                 db.close()

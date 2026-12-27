@@ -33,6 +33,8 @@ engine = create_engine(settings.db_url, connect_args={"check_same_thread": False
 @event.listens_for(engine, "connect")
 def _sqlite_pragmas(dbapi_conn, _):  # pragma: no cover - driver hook
     cur = dbapi_conn.cursor()
+    if cur.execute("PRAGMA user_version").fetchone()[0] > 1:
+        raise RuntimeError("Database is newer than this server")
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA synchronous=NORMAL")
     cur.execute("PRAGMA foreign_keys=ON")

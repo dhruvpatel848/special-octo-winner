@@ -10,7 +10,7 @@ const titles={
 }
 type Step=keyof typeof titles
 type Pair={qr:string;ticket:string;secret:string}
-export function SignIn(){
+export function SignIn({sso}:{sso?:React.ReactNode}){
   const [step,setStep]=useState<Step>('login')
   const [email,setEmail]=useState('')
   const [pair,setPair]=useState<Pair>()
@@ -68,6 +68,7 @@ export function SignIn(){
       </>}
       {error && <p role="alert" className="text-warn">{error}</p>}
       <Button className="w-full" disabled={busy}>{busy?'Please wait…':({login:'Sign in',enroll:'Set up MFA',confirm:'Verify code',forgot:'Continue',reset:'Reset password',codes:'Open workspace'})[step]}<ArrowRight/></Button>
+      {step==='login' && sso}
       {step!=='codes' && <div className="flex items-center justify-between gap-2 text-ink-300">
         <span className="flex items-center gap-2"><ShieldCheck size={16}/>MFA required</span>
         <button type="button" disabled={busy} onClick={()=>go(step==='login'?'enroll':'login')}>{step==='login'?'Activate account':'Back to sign in'}</button>

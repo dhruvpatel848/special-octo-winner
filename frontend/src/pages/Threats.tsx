@@ -51,6 +51,27 @@ function Evidence({value}:{value:unknown}) {
   </div>)}</dl>
 }
 
+type Revision = {revision:number; received:string; observation:{
+  fields:{title:string;severity:string}; reported:string|null; provider:string; evidence:unknown
+}}
+function ObservationHistory({id}:{id:string}){
+  const [pages,setPages]=React.useState<number[]>([])
+  const {data,error,reload}=useApi<Revision[]>('/api/alerts/'+encodeURIComponent(id)+'/observations'+
+    (pages.length?'?before='+pages[pages.length-1]:''),['alert'])
+  return <>
+    <h3><History size={18}/>Source revisions</h3>
+    {error ? <button onClick={()=>void reload()}>Unable to load revisions · Retry</button> :
+      !data ? 'Loading revisions…' : data.map(({revision,received,observation:o})=>
+      <details key={revision} className="mb-2 rounded-xl bg-white/5 p-3">
+        <summary className="cursor-pointer">#{revision} · {titleCase(o.fields.severity)} · Received {fmtDateTime(received)}</summary>
+        <div className="det-evidence"><Evidence value={o}/></div>
+      </details>)}
+    {pages.length>0 && <button onClick={()=>setPages(pages.slice(0,-1))}>Newer revisions</button>}
+    {data && data.length>0 && data[data.length-1].revision>1 &&
+      <button className="ml-3" onClick={()=>setPages([...pages,data[data.length-1].revision])}>Older revisions</button>}
+  </>
+}
+
 function Details({item,alerts,inspect,select}:{item:Detection;alerts:Detection[];inspect:(asset:string)=>void;select:(id:string)=>void}){
   const related=alerts.filter(a=>a.id!==item.id && a.asset_id===item.asset_id && a.rule===item.rule && a.source===item.source && item.asset_id)
   const [limit,setLimit]=React.useState(5)
@@ -59,6 +80,8 @@ function Details({item,alerts,inspect,select}:{item:Detection;alerts:Detection[]
   return <div className="det-detail" ref={panel}>
     <div className="flex flex-wrap items-center gap-2"><SeverityBadge value={item.severity}/><StatusBadge value={item.status}/><span className="text-ink-300">{sourceLabel(item.source)}</span></div>
     <h2>{item.title}</h2>
+    {item.source==='detection_engine' && typeof item.evidence?.unconfirmed_since==='string' &&
+      <p className="text-amber-300">Unconfirmed since {new Date(item.evidence.unconfirmed_since).toLocaleString()}. The host stopped reporting this finding. Verify resolution before closing.</p>}
     <time dateTime={item.ts}>{new Date(item.ts).toLocaleString()}</time>
     {item.affected_assets?.length ? item.affected_assets.map(asset=><button key={asset.id} className="det-asset" onClick={()=>inspect(asset.id)}>
       <Monitor size={21}/><span><small>Affected cloud asset</small>{asset.name}</span><ChevronRight size={18}/>
@@ -73,6 +96,7 @@ function Details({item,alerts,inspect,select}:{item:Detection;alerts:Detection[]
     </dl>
     <h3><Fingerprint size={18}/>Observed evidence</h3>
     <div className="det-evidence"><Evidence value={item.evidence}/></div>
+    {item.id.startsWith("EXT-") && !!item.evidence?.observation && <ObservationHistory key={item.id} id={item.id}/>}
     {related.length>0 && <>
       <h3><History size={18}/>Same rule on this asset <span>{related.length}</span></h3>
       {related.slice(0,limit).map(a=><button key={a.id} className="det-history" onClick={()=>select(a.id)}>

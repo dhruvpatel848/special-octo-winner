@@ -81,7 +81,7 @@ def observe_network(socks: list[dict[str, Any]]) -> None:
 
 def collect() -> dict[str, Any]:
     procs = probe.process_table()
-    socks = probe.sockets()
+    socks = probe.sockets(strict=True)
     observe_network(socks)
     snapshot = {"ts": time.time(), "procs": procs, "socks": socks, "listeners": probe.listeners(socks, procs),
                 "autoruns": probe.autoruns()}

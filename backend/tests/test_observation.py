@@ -6,7 +6,7 @@ def test_read_only_observation_skips_unenrolled_workload(monkeypatch):
         "python": "3", "cpus": 1, "memory_gb": 1, "admin": False,
     })
     monkeypatch.setattr(sync, "_posture", {})
-    monkeypatch.setattr(probe, "sockets", list)
+    monkeypatch.setattr(probe, "sockets", lambda *, strict=False: [])
     monkeypatch.setattr(probe, "process_table", dict)
     monkeypatch.setattr(probe, "platform_pids", set)
     monkeypatch.setattr(probe, "autoruns", list)

@@ -2,7 +2,7 @@
 import { chromium } from 'playwright'
 import { spawn, execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -39,6 +39,8 @@ origin = "http://127.0.0.1:"+str(sock.getsockname()[1])
 os.environ["AEGIS_ORIGIN"] = origin
 from app.main import app
 from app.connections import scheduler
+from app import oidc
+oidc.CHECK_SECONDS=1
 import connector_receiver
 receiver=connector_receiver.start(directory,os.environ["TEST_API_KEY"])
 from app.identity import check_configuration
@@ -60,6 +62,7 @@ from fastapi import FastAPI
 backend=app
 app=FastAPI(lifespan=isolated)
 app.mount("/assets",StaticFiles(directory="../frontend/dist/assets"))
+@app.get("/")
 @app.get("/threats")
 @app.get("/settings")
 @app.get("/diagnostics")
@@ -153,6 +156,98 @@ try {
     return page
   }
   const admin=await login('admin','/settings')
+  await admin.getByText('Configure SSO',{exact:true}).click()
+  await admin.getByLabel('Issuer URL').fill('https://127.0.0.1:'+readFileSync(join(dir,'api-port'),'utf8')+'/oidc')
+  await admin.getByLabel('Client ID',{exact:true}).fill('browser')
+  await admin.getByLabel('Client secret',{exact:true}).fill(credential)
+  await admin.getByLabel('Group name 1').fill('soc')
+  await admin.getByLabel('Workspace role 1').selectOption('operator')
+  await admin.getByText('Add group',{exact:true}).click()
+  await admin.getByLabel('Group name 2').fill('review')
+  await admin.getByLabel('Workspace role 2').selectOption('approver')
+  await admin.getByText('Test provider',{exact:true}).click()
+  await admin.getByText(/signing keys and client introspection passed/).waitFor()
+  await admin.getByText('Verify and enable SSO',{exact:true}).click()
+  await admin.getByText(/SSO enabled/).waitFor()
+  const fed=await browser.newPage({ignoreHTTPSErrors:true})
+  fed.setDefaultTimeout(10000)
+  await fed.goto(origin+'/')
+  async function federate(group){
+    writeFileSync(join(dir,'membership'),group)
+    await fed.getByText('Continue with SSO').click()
+    await fed.waitForURL(origin+'/diagnostics')
+    await fed.locator('.profile').waitFor()
+    return (await fed.request.get(origin+'/api/session')).json()
+  }
+  const first=await federate('soc')
+  assert.equal(first.role,'operator')
+  assert.equal((await fed.request.get(origin+'/api/integrations/oidc')).status(),403)
+  writeFileSync(join(dir,'membership'),'review')
+  await new Promise(resolve=>setTimeout(resolve,1300))
+  assert.equal((await fed.request.get(origin+'/api/assets')).status(),401)
+  await fed.goto(origin+'/')
+  const second=await federate('review')
+  assert.equal(second.principal,first.principal)
+  assert.equal(second.role,'approver')
+  await admin.getByText('Refresh sessions',{exact:true}).click()
+  await admin.getByText('user-01 · approver',{exact:false}).waitFor()
+  await admin.getByText('End session',{exact:true}).click()
+  await admin.getByText(/Session ended. Remove/).waitFor()
+  assert.equal((await fed.request.get(origin+'/api/assets')).status(),401)
+  await fed.goto(origin+'/')
+  writeFileSync(join(dir,'membership'),'soc review')
+  await fed.getByText('Continue with SSO').click()
+  await fed.getByText(/SSO denied/).waitFor()
+  assert.equal((await fed.request.get(origin+'/api/assets')).status(),401)
+  await federate('soc')
+  admin.once('dialog',dialog=>dialog.accept())
+  await admin.getByText('Enable SCIM',{exact:true}).click()
+  const directoryToken=await admin.getByTestId('directory-token').innerText()
+  await admin.getByText('Hide token',{exact:true}).click()
+  const directory=await browser.newContext()
+  async function sync(method,path,data){
+    const response=await directory.request.fetch(origin+'/api/scim/v2/'+path,{method,
+      headers:{Authorization:'Bearer '+directoryToken,'Content-Type':'application/scim+json'},data})
+    assert.ok(response.ok(),method+' '+path+' '+response.status())
+    if(response.status()!==204)return response.json()
+  }
+  async function accessDenied(){
+    assert.equal((await fed.request.get(origin+'/api/assets')).status(),401)
+    await fed.goto(origin+'/')
+  }
+  await accessDenied()
+  const account=await sync('POST','Users',{userName:'directory@example.org',externalId:'user-01',active:true})
+  const group=await sync('POST','Groups',{displayName:'soc',members:[{value:account.id}]})
+  await admin.getByText('directory@example.org',{exact:true}).waitFor()
+  await admin.getByLabel('Search directory').fill('no-such-user')
+  await admin.getByLabel('Search directory').press('Enter')
+  await admin.getByText('No matching users.',{exact:true}).waitFor()
+  await admin.locator('#settings-Directory').getByText('Clear',{exact:true}).click()
+  await admin.getByText('directory@example.org',{exact:true}).waitFor()
+  await admin.locator('#settings-Directory').getByText('Groups',{exact:true}).click()
+  await admin.locator('#settings-Directory').getByText('1 member',{exact:true}).waitFor()
+  assert.equal((await federate('soc')).role,'operator')
+  await sync('PATCH','Groups/'+group.id,{Operations:[{op:'remove',path:'members[value eq "'+account.id+'"]'}]})
+  await accessDenied()
+  await sync('PATCH','Groups/'+group.id,{Operations:[{op:'add',path:'members',value:[{value:account.id}]}]})
+  await federate('soc')
+  await sync('PATCH','Users/'+account.id,{Operations:[{op:'replace',path:'active',value:false}]})
+  await accessDenied()
+  await fed.getByText('Continue with SSO').click()
+  await fed.getByText(/SSO denied/).waitFor()
+  await sync('PATCH','Users/'+account.id,{Operations:[{op:'replace',path:'active',value:true}]})
+  await federate('soc')
+  await sync('DELETE','Users/'+account.id)
+  await accessDenied()
+  await sync('DELETE','Groups/'+group.id)
+  await directory.close()
+  console.log('PASS: Settings SCIM provisioning, membership loss, reactivation, deletion and session revocation')
+  admin.once('dialog',dialog=>dialog.accept())
+  await admin.getByText('Disable SSO',{exact:true}).click()
+  await admin.getByText(/SSO disabled/).waitFor()
+  assert.equal((await fed.request.get(origin+'/api/assets')).status(),401)
+  await fed.close()
+  console.log('PASS: HTTPS OIDC browser redirects, operator and approver mapping, auto-revocation and SSO shutdown')
   await admin.getByText('Configure SMTP',{exact:true}).click()
   await admin.getByLabel('SMTP host',{exact:true}).fill('127.0.0.1')
   await admin.getByLabel('Port',{exact:true}).fill(readFileSync(join(dir,'port'),'utf8'))
@@ -239,6 +334,10 @@ try {
   }
   await admin.goto(origin+'/diagnostics')
   await admin.getByText('Investigation queue',{exact:true}).waitFor()
+  const health = admin.locator('details').filter({hasText:'Collection health'})
+  await health.locator('summary').click()
+  assert(await health.locator('li').count()>=19)
+  await health.locator('summary').click()
   await admin.getByRole('button',{name:'Recent',exact:true}).click()
   await admin.setViewportSize({width:1440,height:960})
   await admin.screenshot({path:join(dir,'diagnostics-desktop.png')})
@@ -281,6 +380,8 @@ try {
     await member.getByText(count+' cloud alert'+(count===1?'':'s'),{exact:true}).waitFor()
     await member.locator('button').first().click()
     await admin.getByRole('link',{name:new RegExp(title)}).click()
+    await admin.getByText('Source revisions',{exact:true}).waitFor()
+    await admin.locator('summary').filter({hasText:'#1 ·'}).click()
     await admin.locator('.det-asset').filter({hasText:hostname}).click()
     await admin.getByRole('tab',{name:/Actions/}).waitFor()
   }

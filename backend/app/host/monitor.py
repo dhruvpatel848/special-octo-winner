@@ -25,7 +25,7 @@ _lock = threading.Lock()
 
 def status() -> dict[str, Any]:
     with _lock:
-        return {"running": _state["running"], "last_tick": _state["last_tick"], "ticks": _state["ticks"],
+        return {"collection_failed": _state.get("collection_failed", False), "running": _state["running"], "last_tick": _state["last_tick"], "ticks": _state["ticks"],
                 "findings": _state["findings"], "first_seen": _state["first_seen"],
                 "auto_response": settings.legacy_host_writes and bool(get_setting("auto_response")),
                 "legacy_host_writes": settings.legacy_host_writes,
@@ -100,10 +100,14 @@ def _sync_alerts(findings: list[dict[str, Any]], active_mission: bool) -> None:
                             source="detection_engine"))
             elif a.status == "closed" and a.mission_id is None:
                 a.status, a.evidence, a.ts = "new", f["evidence"], utcnow()
+            elif (a.evidence or {}).get("unconfirmed_since"):
+                a.evidence = {k:v for k,v in a.evidence.items() if k != "unconfirmed_since"}
         if not active_mission:
             for a in s.query(Alert).filter(Alert.source == "detection_engine", Alert.id.like("ALR-%"), Alert.status.in_(["new", "triaged"])).all():
                 if a.id not in active_ids:
-                    a.status = "closed"
+                    if not (a.evidence or {}).get("unconfirmed_since"):
+                        a.evidence = {**(a.evidence or {}), "unconfirmed_since": utcnow().isoformat()+"Z"}
+            # Absence alone is never proof of remediation.
 
 
 def _maybe_trigger(findings: list[dict[str, Any]]) -> None:
@@ -156,11 +160,13 @@ def _tick(last_topo: list[float]) -> None:
             _state["handled"].discard(k)
         changed = new or gone
         _state["findings"] = findings
-        _state["last_tick"] = now
         _state["ticks"] += 1
     _record_changes(snap)
     active = get_manager().active() is not None
     _sync_alerts(findings, active)
+    with _lock:
+        changed = changed or _state.get("collection_failed", False)
+        _state.update(last_tick=now, collection_failed=False)
     if changed:
         bus.publish("detection", {"state": "update", "findings": [{k: f[k] for k in ("key", "rule", "title", "severity", "technique", "asset_id")}
                                                                   for f in findings]})
@@ -178,8 +184,12 @@ def _loop() -> None:
     while True:
         try:
             _tick(last_topo)
-        except Exception as e:  # noqa: BLE001
-            bus.publish("detection", {"state": "error", "error": str(e)})
+        except Exception:
+            with _lock:
+                first_failure = not _state.get("collection_failed")
+                _state["collection_failed"] = True
+            if first_failure:
+                bus.publish("detection", {"state": "error", "error": "Host collection incomplete"})
         time.sleep(TICK_S)
 
 

@@ -1,3 +1,5 @@
+import { DirectorySync } from './DirectorySync'
+import { SingleSignOn } from './SingleSignOn'
 import { MailSettings } from './MailSettings'
 import { Connections } from './Connections'
 import { Users } from './Users'
@@ -105,10 +107,11 @@ export default function Settings() {
     {error && <ErrorState message={error} onRetry={reload}/>}
     {production && role==='admin' && <>
       <nav aria-label="Settings sections" className="flex flex-wrap gap-2 text-sm">
-        {['Access','Email','Connections','Providers'].filter(x=>passwords||x!=='Email').map(x=>
+        {['Access',...(principal?.startsWith('oidc:')?[]:['SSO','Directory']),'Email','Connections','Providers'].filter(x=>passwords||x!=='Email').map(x=>
           <button key={x} className="rounded-xl bg-ink-800 px-4 py-2 hover:text-accent" onClick={()=>document.getElementById('settings-'+x)?.scrollIntoView({block:'start'})}>{x}</button>)}
       </nav>
       <div id="settings-Access"><Users/></div>
+      {!principal?.startsWith('oidc:') && <><div id="settings-SSO"><SingleSignOn/></div><div id="settings-Directory"><DirectorySync/></div></>}
       {passwords&&<div id="settings-Email"><MailSettings/></div>}
       <div id="settings-Connections"><Connections/></div>
     </>}

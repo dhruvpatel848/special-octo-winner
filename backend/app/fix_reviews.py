@@ -1,4 +1,7 @@
 """Review-only asset fixes. No mission binding or execution adapter."""
+import asyncio
+import logging
+from datetime import timedelta
 import hashlib
 import json
 import secrets
@@ -15,6 +18,7 @@ from .events import bus
 
 router = APIRouter()
 PREFIX = "FIX-"
+REVIEW_WINDOW = timedelta(hours=24)
 Source = Literal["finding", "path", "priority"]
 
 
@@ -90,6 +94,9 @@ def record(db, row, actor, action):
                        data={"approval_id": row.id, "asset_id": row.asset_id, "target": row.payload["target"],
                              "revision": row.payload["revision"], "status": row.status,
                              "fix": row.payload["fix"], "note": row.comment if row.decided_by else row.payload["note"]})
+    event.data["expires_at"] = row.payload.get("expires_at")
+    event.data["requested_by"] = row.payload["requested_by"]
+    event.data["scope_digest"] = digest(row.payload)
     db.add(event)
     db.flush()
     return row.to_dict(), event.to_dict()
@@ -100,6 +107,30 @@ def notify(result):
     bus.publish("approval", row)
     bus.publish("audit", event)
     return row
+
+
+def expire_pending():
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        now = utcnow()
+        due = db.query(Approval).filter(
+            Approval.kind=="asset_fix", Approval.status=="pending",
+            Approval.created_at <= now-REVIEW_WINDOW).all()
+        results = []
+        for row in due:
+            row.status, row.decided_at = "expired", now
+            results.append(record(db,row,"review-clock","expired"))
+    for result in results:
+        notify(result)
+
+
+async def expiry_worker():
+    while True:
+        try:
+            await asyncio.to_thread(expire_pending)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not expire pending asset reviews")
+        await asyncio.sleep(60)
 
 
 @router.get("/api/fix-reviews/preview")
@@ -122,6 +153,7 @@ def history(asset: str, request: Request):
 def submit(body: Submission, request: Request):
     user = getattr(request.state, "user", None)
     require(user, {"admin", "operator"})
+    expire_pending()
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         plan = snapshot(db, body.asset, body.source, body.ref)
@@ -132,9 +164,10 @@ def submit(body: Submission, request: Request):
                                             Approval.status.in_(["pending", "approved"])).first()
         if existing:
             return existing.to_dict()
-        row = Approval(id=PREFIX + secrets.token_hex(10), kind="asset_fix", asset_id=body.asset,
+        now = utcnow()
+        row = Approval(created_at=now, id=PREFIX + secrets.token_hex(10), kind="asset_fix", asset_id=body.asset,
                        title="Review fix for " + plan["hostname"], description=plan["fix"], risk=plan["criticality"],
-                       status="pending", payload={**plan, "requested_by": user.principal, "note": body.note})
+                       status="pending", payload={**plan, "expires_at": (now+REVIEW_WINDOW).isoformat()+"Z", "requested_by": user.principal, "note": body.note})
         db.add(row)
         result = record(db, row, user.principal, "submitted")
     return notify(result)
@@ -142,6 +175,7 @@ def submit(body: Submission, request: Request):
 
 def decide(approval_id, decision, user, comment):
     require(user, {"approver", "admin"})
+    expire_pending()
     if decision not in ("approved", "rejected") or len(comment or "") > 1000:
         raise HTTPException(422, "Choose approve or reject and use at most 1000 characters.")
     with session_scope() as db:
@@ -149,6 +183,8 @@ def decide(approval_id, decision, user, comment):
         row = db.get(Approval, approval_id)
         if not row or row.kind != "asset_fix":
             raise HTTPException(404, "Review not found.")
+        if row.status == "expired":
+            raise HTTPException(409, "Review expired. Request a new review from the asset.")
         if row.status != "pending":
             raise HTTPException(409, "This review already has a decision.")
         plan = row.payload
@@ -158,6 +194,9 @@ def decide(approval_id, decision, user, comment):
             latest = snapshot(db, row.asset_id, plan["source"], plan["ref"])
             if latest["revision"] != plan["revision"]:
                 raise HTTPException(409, "The reviewed scope changed. Reject this request and review a fresh proposal.")
-        row.status, row.decided_by, row.decided_at, row.comment = decision, user.principal, utcnow(), comment
+        decided = utcnow()
+        if decided >= row.created_at + REVIEW_WINDOW:
+            raise HTTPException(409, "Review expired. Request a new review from the asset.")
+        row.status, row.decided_by, row.decided_at, row.comment = decision, user.principal, decided, comment
         result = record(db, row, user.principal, decision)
     return notify(result)

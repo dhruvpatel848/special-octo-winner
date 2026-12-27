@@ -5,7 +5,7 @@ import asyncio
 import json
 import secrets
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
 from typing import Any
 
@@ -31,7 +31,7 @@ from .db import (
 )
 from .defence.api import router as defence_router
 from .events import bus
-from . import fix_reviews, workspace_users, identity
+from . import fix_reviews, workspace_users, identity, oidc, scim
 from .graphsvc import graph_payload
 from .runtime import RUNTIMES
 from .sandbox import sandbox
@@ -122,7 +122,13 @@ async def lifespan(app: FastAPI):
         metrics.start()
         monitor.start()
         async with connections.scheduler():
-            yield
+            workers = [asyncio.create_task(job()) for job in (fix_reviews.expiry_worker,oidc.monitor)] if access.production else []
+            try:
+                yield
+            finally:
+                for worker in workers:
+                    worker.cancel()
+                await asyncio.gather(*workers, return_exceptions=True)
         return
     with session_scope() as s:
         empty = s.query(Asset).count() == 0
@@ -156,6 +162,15 @@ async def protect_local_app(request: Request, call_next):
             return JSONResponse({"detail": "Legacy live writes require a loopback connection"}, status_code=403)
     path = request.scope["path"]
     mutation = request.method not in ("GET", "HEAD", "OPTIONS")
+    if path.startswith(scim.BASE+"/"):
+        # Reject before reading the body, then recheck inside the transaction in case of rotation.
+        if await asyncio.to_thread(scim.authenticate,request):
+            response=await call_next(request)
+        else:
+            response=scim.respond(scim.Problem("SCIM credentials required.",401,None).body,
+                                  401,{"WWW-Authenticate":"Bearer"})
+        response.headers["Cache-Control"]="no-store"
+        return response
     authenticated_area = access.production or path.startswith(("/api/session", "/api/integrations", "/api/users"))
     if not authenticated_area:
         return await call_next(request)
@@ -186,6 +201,8 @@ async def protect_local_app(request: Request, call_next):
     try:
         response = await call_next(request)
         status = response.status_code
+        if status == 422 and path.startswith("/api/integrations/oidc"):
+            response = JSONResponse({"detail":"Check issuer, client credentials and group mappings."},status_code=422)
         if status == 422 and path.startswith("/api/integrations/connections"):
             response = JSONResponse({"detail":"Check connection fields and use a sync interval of 1 to 1440 minutes."},status_code=422)
         if status == 422 and path.startswith(("/api/auth/", "/api/integrations/smtp")):
@@ -351,6 +368,18 @@ def telemetry(source: str | None = None, parsed: bool | None = None, q: str | No
 
 
 # ----------------------------------------------------------------------------- threats / vulns / patches / backups
+@app.get("/api/alerts/{alert_id}/observations")
+def observations(alert_id: str, before: int | None = None):
+    revision = connections.ObservationRevision
+    with session_scope() as db:
+        if not db.get(Alert, alert_id):
+            raise HTTPException(404, "Alert unavailable")
+        query = db.query(revision).filter_by(alert=alert_id)
+        if before is not None:
+            query = query.filter(revision.revision < before)
+        return [r.to_dict() for r in query.order_by(revision.revision.desc()).limit(20)]
+
+
 @app.get("/api/alerts")
 def alerts() -> list[dict[str, Any]]:
     with session_scope() as db:
@@ -823,6 +852,7 @@ async def soc_executive() -> dict[str, Any]:
     trend_start = now - timedelta(hours=1)
     with session_scope() as s:
         asset_rows = [a.to_dict() for a in s.query(Asset).filter(Asset.known.is_(True)).all()]
+        collections_health = connections.collection_summary(s,now)
         access_summary = connections.access_observations.summary(s,connections.Source,now)
         vuln_rows = [v.to_dict() for v in s.query(Vulnerability).order_by(Vulnerability.cvss.desc()).all()]
         recent_rows = [a.to_dict() for a in s.query(Alert).order_by(Alert.ts.desc()).limit(6)]
@@ -865,6 +895,11 @@ async def soc_executive() -> dict[str, Any]:
         ident = probe.host_identity()
         p = sync.posture()
         mon = monitor.status()
+        tick = mon["last_tick"]
+        collections_health.insert(0, dict(name="Host monitor", count=mon["ticks"],
+            state="Failed" if mon["collection_failed"] else "Pending" if not tick else
+                  "Stale" if (now - datetime.fromtimestamp(tick, timezone.utc).replace(tzinfo=None)).total_seconds() > monitor.TICK_S * 10 else "Synced",
+            observed=datetime.fromtimestamp(tick, timezone.utc).replace(tzinfo=None).isoformat()+"Z" if tick else None))
         host_meta = {
             "host": {k: ident[k] for k in ("hostname", "os", "primary_ip", "user", "admin", "cpus", "memory_gb", "boot_time")},
             "defender": p.get("defender") or {},
@@ -981,6 +1016,7 @@ async def soc_executive() -> dict[str, Any]:
             "mttr_sample_count": len(mttr_vals),
             "pending_approvals": pending_approvals,
         },
+        "collection_health": collections_health,
         "cloud_access": access_summary,
         "snapshot_at": now.isoformat()+"Z",
         "recent_investigations": list(map(alert_summary,recent_rows)),
@@ -1262,10 +1298,10 @@ async def ws(websocket: WebSocket) -> None:
         await websocket.close(code=1008)
         return
     user = await asyncio.to_thread(access.authenticate, websocket) if access.production else None
-    if access.production and (not user or (not websocket.headers.get("origin") and not websocket.headers.get("authorization"))):
+    if access.production and (not user or user.role in {"inventory", "ingest"} or (not websocket.headers.get("origin") and not websocket.headers.get("authorization"))):
         await websocket.close(code=1008)
         return
-    await bus.connect(websocket)
+    await bus.connect(websocket, user)
     try:
         await websocket.send_text(json.dumps({"topic": "hello", "data": {"llm": llm.provider_status()["active"],
                                                                           "sandbox": "live-host" if LIVE else sandbox.mode}}))
@@ -1274,6 +1310,8 @@ async def ws(websocket: WebSocket) -> None:
                 msg = await asyncio.wait_for(websocket.receive_text(), timeout=15)
             except asyncio.TimeoutError:
                 msg = ""
+            if websocket not in bus.clients:
+                break
             if access.production and await asyncio.to_thread(access.authenticate, websocket) != user:
                 await websocket.close(code=1008)
                 break
@@ -1292,6 +1330,8 @@ app.include_router(feed_router)
 app.include_router(mailer.router)
 app.include_router(connections.router)
 app.include_router(inventory_feeds.router)
+app.include_router(oidc.router)
+app.include_router(scim.router)
 app.include_router(fix_reviews.router)
 app.include_router(llm_router)
 app.include_router(defence_router)

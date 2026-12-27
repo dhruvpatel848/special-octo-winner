@@ -207,6 +207,18 @@ def test_asset_fix_review(client, secure):
     assert rows[0]["id"] == rows[1]["id"]
     row = rows[0]
     assert row["status"] == "pending" and row["mission_id"] is None
+    from app.db import Approval
+    assert row["payload"]["expires_at"]
+    with session_scope() as db:
+        db.get(Approval,row["id"]).created_at = utcnow()-timedelta(hours=25)
+    expired = client.post("/api/approvals/"+row["id"],json={"decision":"approved"},headers=approver)
+    assert expired.status_code==409 and "expired" in expired.text
+    with session_scope() as db:
+        assert db.get(Approval,row["id"]).status=="expired"
+        assert db.query(AuditEvent).filter_by(agent="review-clock").filter(AuditEvent.message.contains(row["id"])).count()==1
+    fresh=client.post(url,json=body,headers=admin).json()
+    assert fresh["id"]!=row["id"]
+    row=fresh
     endpoint = "/api/approvals/" + row["id"]
     decision = {"decision": "approved", "actor": "spoof", "comment": "Reviewed"}
     assert client.post(endpoint, json=decision, headers=admin).status_code == 403
@@ -306,3 +318,23 @@ def test_workspace_user_lifecycle(client, secure):
             assert all(secret not in str(e.to_dict()) for e in events)
         db.delete(row)
 
+
+
+@pytest.mark.parametrize("role",["inventory","ingest"])
+def test_ingest_only_accounts_cannot_subscribe(client,secure,role):
+    token=secrets.token_urlsafe(32)
+    access.users[role]=User(role,role,digest(token))
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws",headers={"Authorization":"Bearer "+token}):
+            pytest.fail("Service account subscribed to workspace")
+
+
+def test_revoked_session_gets_no_push_before_next_ping(client, secure):
+    from app.events import bus
+    client.post("/api/session", headers=BROWSER, json={"token":secure["viewer"]})
+    with client.websocket_connect("/ws", headers=BROWSER) as ws:
+        assert ws.receive_json()["topic"]=="hello"
+        assert client.delete("/api/session",headers=BROWSER).status_code==200
+        bus.publish("alert", {"id":"restricted"})
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()

@@ -140,6 +140,11 @@ class Access:
             row = db.get(BrowserSession, digest(key))
             if not row or row.expires <= utcnow():
                 return None
+            if row.principal.startswith("oidc:"):
+                from .oidc import validate_session
+                db.expunge(row)
+                db.rollback()
+                return validate_session(row)
             if self.passwords:
                 from .identity import authenticated_user
                 user = authenticated_user(db, row.principal)
@@ -152,9 +157,11 @@ access = Access()
 
 
 def authorize(method: str, path: str, user: User | None) -> int | None:
+    if path in ("/api/auth/oidc/start", "/api/auth/oidc/callback") and method=="GET":
+        return None
     if access.passwords and path in ("/api/auth/enroll", "/api/auth/confirm", "/api/auth/login", "/api/auth/forgot", "/api/auth/reset"):
         return None
-    if path == "/healthz" or path == "/api/session":
+    if path in ("/healthz", "/readyz") or path == "/api/session":
         return None
     if path == "/api/users" or path.startswith("/api/users/"):
         if not access.production:
@@ -206,9 +213,24 @@ def healthz():
     return {"status": "ok"}
 
 
+@router.get("/readyz")
+def readyz():
+    from sqlalchemy import text
+    try:
+        with session_scope() as db:
+            if db.scalar(text("PRAGMA user_version")) > 1:
+                raise RuntimeError("Incompatible schema")
+            for table in ("alerts", "audit_events", "direct_connections", "settings"):
+                db.execute(text(f"SELECT * FROM {table} LIMIT 0"))
+    except Exception:
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    return {"status": "ready"}
+
+
 @router.get("/api/session")
 def session(request: Request):
-    return profile(request.state.user)
+    from .oidc import enabled
+    return {**profile(request.state.user), "sso": enabled()}
 
 
 @router.post("/api/session")
@@ -241,6 +263,8 @@ def logout(request: Request):
     key = request.cookies.get(access.cookie)
     if key:
         with session_scope() as db:
+            from .oidc import Grant
+            db.query(Grant).filter_by(key=digest(key)).delete()
             db.query(BrowserSession).filter_by(digest=digest(key)).delete()
     response = JSONResponse(profile(None))
     response.delete_cookie(access.cookie, secure=access.secure, httponly=True, samesite="strict")

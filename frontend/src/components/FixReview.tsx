@@ -84,7 +84,7 @@ export function FixReview({asset,source,refId,expected,history,reload}:{
                 <textarea className="mt-2 block w-full rounded-lg border border-ink-600 bg-ink-900 p-3" maxLength={1000} value={note} disabled={busy} onChange={e=>setNote(e.target.value)}/>
               </label>
               <Button disabled={busy} onClick={submit}><Send/>{busy?'Submitting…':'Send for approval'}</Button>
-              <p>A different approver or administrator must decide this request.</p>
+              <p>A different approver or administrator must decide within 24 hours.</p>
             </> : <p>Only operators and administrators can submit a review.</p>}
         </>}
       {problem && <p role="alert">{problem} <button onClick={()=>{setProblem('');refresh();reload()}}>Refresh review</button></p>}

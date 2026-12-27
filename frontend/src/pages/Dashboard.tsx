@@ -55,6 +55,16 @@ export default function Dashboard() {
   )
 
   React.useEffect(() => {
+    const refresh = () => { if (!document.hidden) void reload() }
+    const timer = window.setInterval(refresh, 60000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [reload])
+
+  React.useEffect(() => {
     if (d?.host_live) hydrateMetrics(300)
   }, [Boolean(d?.host_live)])
 

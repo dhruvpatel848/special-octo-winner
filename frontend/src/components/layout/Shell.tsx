@@ -120,7 +120,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <Link to="/threats" aria-label="Open detection feed"><Bell /></Link>
         </div>
         <button className="profile" aria-expanded={open} onClick={()=>setOpen(!open)}>
-          <UserRound/><span>{principal ?? 'Local workspace'}<small>{role && role+' · '}{connected ? 'Connected' : 'Disconnected'}</small></span><ChevronDown/>
+          <UserRound/><span>{principal?.startsWith('oidc:')?'SSO · '+principal.slice(5,13):principal ?? 'Local workspace'}<small>{role && role+' · '}{connected ? 'Connected' : 'Disconnected'}</small></span><ChevronDown/>
         </button>
         {open && <div className="profile-list" onClick={()=>setOpen(false)}><Link to="/settings">Settings</Link><Link to="/approvals">Approvals</Link><Link to="/evidence">Audit history</Link><button className="p-2" onClick={authenticated?signOut:signIn}>{authenticated?'Sign out':'Sign in'}</button></div>}
         <dialog ref={dialog} className="workspace-search" onClose={()=>setQuery('')}>
