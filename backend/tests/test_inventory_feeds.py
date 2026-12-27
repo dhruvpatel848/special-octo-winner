@@ -63,10 +63,10 @@ def test_inventory_import(client, monkeypatch):
     assert send({**item, "hostname":"Second"}).json()["refreshed"] == 1
     upload = f"{BASE}/{fid}/import?revision=1"
     assert client.post(upload, headers=operator, json=item).status_code == 403
-    assert client.post(upload, headers=admin, json=item).json()["refreshed"] == 1
+    assert client.post(upload, headers=admin, json=item).status_code == 422
     with session_scope() as db:
         asset = db.get(Asset, aid)
-        assert asset.status == "suspicious" and asset.hostname == "First"
+        assert asset.status == "suspicious" and asset.hostname == "Second"
         assert db.query(AuditEvent).filter_by(agent="inventory:"+fid, message="Inventory imported").count() == 2
     _, second = register()
     assert client.post(ENDPOINT, headers=second, json=item).json()["ids"]["host-A"] != aid
@@ -74,7 +74,7 @@ def test_inventory_import(client, monkeypatch):
     assert source["count"] == 1 and source["checked"] and "key_hash" not in source
     rotated = client.post(f"{BASE}/{fid}/rotate?revision=1", headers=admin)
     assert send(item).status_code == 401
-    assert client.post(upload, headers=admin, json=item).status_code == 409
+    assert client.post(upload, headers=admin, json=item).status_code == 422
     sender = auth(rotated.json()["token"])
     assert send(item).status_code == 200
     assert client.post(f"{BASE}/{fid}/disable?revision=2", headers=admin).status_code == 200

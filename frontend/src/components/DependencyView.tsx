@@ -3,11 +3,11 @@ import { ArrowUpRight, Box, Boxes, ChevronRight, Cloud, Cpu, Crosshair, Globe2, 
 import './dependency-view.css'
 
 type Node = {
-  id:string; hostname:string; category:string; ip?:string; status:string
+  id:string; cloud?:{iam_missing?:boolean;grants:string[];exposure:string[];source:string;observed:string;unresolved:number}; cloud_alerts?:number; hostname:string; category:string; ip?:string; status:string
   asset_type:string; software?:{risk_score?:number; port?:number}
 }
-type Edge = {source:string; target:string; relation:string}
-export type NetworkData = {nodes:Node[]; edges:Edge[]}
+type Edge = {cloud?:boolean;id?:string;detail?:string;source:string; target:string; relation:string}
+export type NetworkData = {cloud_paths?:{nodes:string[];steps:string[]}[];nodes:Node[]; edges:Edge[]}
 type Group = {category:string; members:Node[]; edges:Edge[]}
 const kinds:Record<string,[string,LucideIcon]>={
   remote:['Remote endpoints',Globe2],network:['Network devices',Network],
@@ -78,7 +78,7 @@ export function DependencyView({data,onSelect}:{data:NetworkData;onSelect:(id:st
         <div className="network-hub">
           <button onClick={()=>onSelect(center.id)} title={'Inspect '+label(center)}>
             <span><Icon size={30}/></span>
-            <strong>{label(center)}</strong><small>{center.ip||center.asset_type}</small>
+            <strong>{label(center)}</strong><small>{center.cloud_alerts?center.cloud_alerts+' cloud alerts':center.ip||center.asset_type}</small>
             <em>Inspect asset <ArrowUpRight size={13}/></em>
           </button>
         </div>
@@ -118,7 +118,7 @@ export function DependencyView({data,onSelect}:{data:NetworkData;onSelect:(id:st
           const Glyph=describe(node.category)[1]
           return <div key={node.id} className="network-member" data-focus={node.id===center.id}>
             <button onClick={()=>onSelect(node.id)} title={'Inspect '+label(node)}><Glyph size={17}/>
-              <span><strong>{label(node)}</strong><small>{node.status} · {degree(node)} {degree(node)===1?'link':'links'}</small></span>
+              <span><strong>{label(node)}</strong><small>{node.cloud_alerts?<b className="text-warn">{node.cloud_alerts} cloud {node.cloud_alerts===1?'alert':'alerts'}</b>:node.status} · {degree(node)} {degree(node)===1?'link':'links'}</small></span>
             </button>
             <button title={'Focus '+label(node)} aria-label={'Focus '+label(node)} onClick={()=>{pick(node.id);reveal(stage.current)}}><Crosshair size={17}/></button>
           </div>

@@ -64,16 +64,28 @@ The helper authenticates before extraction, verifies SQLite integrity and delete
 Run the Compose smoke job on the target Docker platform and complete a recovery drill before admitting users. This is a single-node deployment. High availability, managed identity federation, automated disaster recovery and customer-specific integration validation remain separate release requirements.
 
 
-## Connect an alert sender
+## Direct inventory and alert connections
 
-In production, sign in as an administrator and open Settings → Incoming alerts. Register a separate feed per sender. Store the token shown once in the sender’s secret store. Send HTTPS POST requests to `/api/ingest/alerts` with `Authorization: Bearer <feed-token>` and `Content-Type: application/json`. Use `{"ping":true}` to test authentication without creating an alert. Check the last contact time in Settings.
+Sign in as an administrator and open **Settings → Connections → Add connection**. Choose a provider and enter a unique name, HTTPS base URL and read-only credentials. Use **Test connection** to validate a sample without writing observations. **Save connection** verifies access again and stores the credential encrypted using the deployment integration key. A successful test with zero records confirms only access to an empty result. Check the provider's source scope if records are expected.
 
-Each request accepts one JSON object up to 8 KiB. Supply a unique string `event_id`, `title`, `rule`, numeric `confidence` from 0 to 1 and `severity` from critical, high, medium, low or info. Optional fields are `asset_id`, `tactic` and `technique`. Configure field mapping at the sender. For transient failures, retry with the same ID and unchanged payload. A reused ID with changed content returns HTTP 409. Rotate replaces the credential immediately. Disable revokes it. Update the sender and repeat the ping after rotation.
+- [Inventory setup](INVENTORY_CONNECTIONS.md) covers AWS Config, Azure Resource Graph, Google Cloud Asset Inventory, AWS EC2, Azure Virtual Machines, Google Cloud Compute, ServiceNow, NetBox and Microsoft Intune.
+- [Alert setup](ALERT_SOURCES.md) covers AWS Security Hub, GuardDuty, Microsoft Defender for Cloud, Google Security Command Center, Splunk, Microsoft Sentinel, CrowdStrike Falcon, Wazuh, Elastic Security, Cortex XSOAR 6 and Microsoft Defender.
 
+Enable automatic sync and choose 1–1,440 minutes. The production backend starts the first run shortly after saving or resuming. The schedule survives restarts. A failed run records an error and retries at the configured interval. **Sync now** performs a manual read even when automatic sync is paused. **Pause** prevents pending results from being committed. **Delete** removes the saved credential and schedule, retaining historical data and audit events. Use a separate connection for each tenant.
 
-## Connecting inventory and detections
+Allow outbound HTTPS only to approved endpoints. The backend must trust their TLS certificates. Install private CA certificates in the backend trust store where needed. Localhost, link-local destinations and redirects are blocked. Allow login.microsoftonline.com and the selected Microsoft service (management.azure.com or graph.microsoft.com). Google Cloud needs oauth2.googleapis.com, compute.googleapis.com, cloudasset.googleapis.com and securitycenter.googleapis.com. Allow the selected AWS Config, EC2, Security Hub, GuardDuty and Falcon regional hosts for those sources. Protect and back up AEGIS_INTEGRATION_KEY together with the other deployment secrets. Each sync is bounded to 5,000 records and 60 pages. A failed or incomplete run leaves previous results in place. These integrations make no changes to the upstream systems.
 
-See [CMDB and asset import](INVENTORY_CONNECTIONS.md) and [SIEM, SOAR and endpoint alerts](ALERT_SOURCES.md). Register separate sources and protect their tokens in the sender. To link a detection to a specific asset, pass the returned inventory ID as `asset_id` in a normalized event or Splunk result. Remote senders need a reachable HTTPS ingress. These receivers do not poll vendor accounts or send remediation commands.
+## Cloud access diagnostics
+
+In **Settings → Connections**, select a provider in **Cloud access** and set up read-only credentials. Test, save, then check **Diagnostics → Cloud access** after the first sync. Each test and sync queries the preceding hour. Choose an interval of 60 minutes or less for regular coverage. Upstream log delays can leave gaps.
+
+| Provider | Scope and access | Recorded evidence |
+|---|---|---|
+| AWS CloudWatch Logs | One commercial region and log group per connection. Grant logs:FilterLogEvents. Allow the regional CloudWatch Logs endpoint. | [Log events](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_FilterLogEvents.html) with individual CloudTrail API calls or default version 2 VPC Flow Logs. Add separate connections for separate groups. |
+| Azure Monitor Logs | Workspace GUID, Microsoft OAuth or bearer token with workspace query access. Allow api.loganalytics.azure.com and the Microsoft OAuth host. | [Workspace query](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/api/request-format) covering AzureActivity and [firewall network rules](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/azfwnetworkrule) where available. Check diagnostic settings for table coverage. |
+| Google Cloud Logging | Project ID and service account or bearer with logging.logEntries.list plus access to required private logs. Allow logging.googleapis.com and oauth2.googleapis.com. | [Log entries](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) containing audit authorization outcomes or firewall dispositions. Firewall rule logging must be enabled upstream to observe its events. |
+
+These connectors replace one aggregate snapshot per connection. They never persist raw log bodies. AWS and Google log reads have a 60-page limit. Azure aggregates at the workspace. An incomplete read leaves the last successful snapshot visible with its timestamp and failed state. Pausing retains the snapshot. Deleting the connection removes it. Missing evidence is unknown. Counts describe past events, without establishing current effective permissions or network reachability.
 
 ## Users and roles
 

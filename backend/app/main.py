@@ -14,10 +14,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import case, func
 
 from . import llm, policy, reports
-from . import mailer, inventory_feeds
+from . import mailer, inventory_feeds, connections
+from .cloud_findings import CloudLink
 from .feeds import feed_user, router as feed_router
 from .access import access, audit as security_audit, authorize, router as access_router
 from .llm_integrations import router as llm_router
@@ -120,7 +121,8 @@ async def lifespan(app: FastAPI):
         get_manager().recover_on_startup()
         metrics.start()
         monitor.start()
-        yield
+        async with connections.scheduler():
+            yield
         return
     with session_scope() as s:
         empty = s.query(Asset).count() == 0
@@ -184,6 +186,8 @@ async def protect_local_app(request: Request, call_next):
     try:
         response = await call_next(request)
         status = response.status_code
+        if status == 422 and path.startswith("/api/integrations/connections"):
+            response = JSONResponse({"detail":"Check connection fields and use a sync interval of 1 to 1440 minutes."},status_code=422)
         if status == 422 and path.startswith(("/api/auth/", "/api/integrations/smtp")):
             # Validation errors may contain the rejected input, including secrets.
             response = JSONResponse({"detail": "Check the SMTP host, port and sender." if path.endswith("/smtp") else "Check the email, password length and code format."}, status_code=422)
@@ -304,7 +308,9 @@ def asset_detail(asset_id: str) -> dict[str, Any]:
         out = a.to_dict()
         out["dependencies"] = [d.to_dict() for d in s.query(Dependency).filter((Dependency.source == asset_id) | (Dependency.target == asset_id)).all()]
         out["vulnerabilities"] = [v.to_dict() for v in s.query(Vulnerability).filter(Vulnerability.asset_id == asset_id).all()]
-        out["alerts"] = [x.to_dict() for x in s.query(Alert).filter(Alert.asset_id == asset_id).all()]
+        linked = s.query(CloudLink.alert_id).filter_by(asset_id=asset_id)
+        out["alerts"] = [x.to_dict() for x in s.query(Alert).filter(
+            (Alert.asset_id == asset_id) | Alert.id.in_(linked)).order_by(Alert.ts.desc())]
         out["backups"] = [b.to_dict() for b in s.query(Backup).filter(Backup.asset_id == asset_id).all()]
         out["telemetry"] = [t.to_dict() for t in s.query(TelemetryEvent).filter(TelemetryEvent.asset_id == asset_id).order_by(TelemetryEvent.ts.desc()).limit(25).all()]
         out["evidence"] = [e.to_dict() for e in s.query(Evidence).filter(Evidence.asset_id == asset_id).order_by(Evidence.ts.desc()).limit(25).all()]
@@ -314,6 +320,13 @@ def asset_detail(asset_id: str) -> dict[str, Any]:
 @app.get("/api/graph")
 def graph() -> dict[str, Any]:
     return graph_payload()
+
+
+@app.get("/api/cloud/access-observations")
+def cloud_access_observations():
+    """Read only the latest aggregate snapshots. Never infer access for a graph edge."""
+    with session_scope() as db:
+        return connections.access_observations.summary(db, connections.Source, utcnow())
 
 
 @app.get("/api/services")
@@ -342,7 +355,11 @@ def telemetry(source: str | None = None, parsed: bool | None = None, q: str | No
 def alerts() -> list[dict[str, Any]]:
     with session_scope() as db:
         query = db.query(Alert, Asset.hostname).outerjoin(Asset, Asset.id == Alert.asset_id)
-        return [{**row.to_dict(), "asset_name": hostname}
+        links = {}
+        for alert_id, aid, name in db.query(CloudLink.alert_id,CloudLink.asset_id,Asset.hostname).join(
+                Asset,Asset.id==CloudLink.asset_id):
+            links.setdefault(alert_id,[]).append({"id":aid,"name":name})
+        return [{**row.to_dict(), "asset_name": hostname, "affected_assets":links.get(row.id,[])}
                 for row, hostname in query.order_by(Alert.ts.desc())]
 
 
@@ -806,8 +823,13 @@ async def soc_executive() -> dict[str, Any]:
     trend_start = now - timedelta(hours=1)
     with session_scope() as s:
         asset_rows = [a.to_dict() for a in s.query(Asset).filter(Asset.known.is_(True)).all()]
+        access_summary = connections.access_observations.summary(s,connections.Source,now)
         vuln_rows = [v.to_dict() for v in s.query(Vulnerability).order_by(Vulnerability.cvss.desc()).all()]
-        alert_rows = [a.to_dict() for a in s.query(Alert).order_by(Alert.ts.desc()).limit(6).all()]
+        recent_rows = [a.to_dict() for a in s.query(Alert).order_by(Alert.ts.desc()).limit(6)]
+        alert_rows = [a.to_dict() for a in s.query(Alert).filter(
+            Alert.status.in_(("new","triaged","correlated"))).order_by(
+            case({"critical":0, "high":1, "medium":2, "low":3}, value=Alert.severity, else_=4),
+            Alert.ts.desc()).limit(10)]
         active_by_severity = dict(s.query(Alert.severity, func.count()).filter(
             Alert.status.in_(("new", "triaged", "correlated"))).group_by(Alert.severity).all())
         alert_total = s.query(Alert).count()
@@ -883,17 +905,18 @@ async def soc_executive() -> dict[str, Any]:
 
     # Investigation status table (alerts + live detections + top open posture/GCP findings)
     inv_rows: list[dict[str, Any]] = []
-    for al in alert_rows[:6]:
-        inv_rows.append({
+    def alert_summary(al):
+        return {
             "kind": "alert", "id": al["id"],
-            "entity": al.get("asset_id") or al["rule"],
+            "entity": nodes_map.get(al.get("asset_id"),{}).get("hostname") or al["rule"],
             "title": al["title"],
             "severity": al["severity"],
             "status": al["status"].capitalize(),
             "source": al["source"],
             "age": al["technique"],
             "asset_id": al.get("asset_id"),
-        })
+        }
+    inv_rows.extend(map(alert_summary,alert_rows))
     for v in open_vulns[:8]:
         sev_lbl = "unknown" if v["id"].startswith("GCP-EXP-") and not v["cvss"] else "critical" if v["cvss"] >= 9 else "high" if v["cvss"] >= 7 else "medium" if v["cvss"] >= 4 else "low"
         inv_rows.append({
@@ -958,6 +981,9 @@ async def soc_executive() -> dict[str, Any]:
             "mttr_sample_count": len(mttr_vals),
             "pending_approvals": pending_approvals,
         },
+        "cloud_access": access_summary,
+        "snapshot_at": now.isoformat()+"Z",
+        "recent_investigations": list(map(alert_summary,recent_rows)),
         "by_type": by_type,
         "by_severity": sev_counts,
         "investigation_table": sorted(inv_rows, key=lambda row: (
@@ -1264,6 +1290,7 @@ app.include_router(identity.router)
 app.include_router(workspace_users.router)
 app.include_router(feed_router)
 app.include_router(mailer.router)
+app.include_router(connections.router)
 app.include_router(inventory_feeds.router)
 app.include_router(fix_reviews.router)
 app.include_router(llm_router)

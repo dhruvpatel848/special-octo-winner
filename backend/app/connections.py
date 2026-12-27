@@ -14,9 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import text, or_
 from sqlalchemy.orm import Mapped, mapped_column
 
-from . import vendor_api, inventory_feeds, feeds
+from . import cloud_findings, cloud_sources, vendor_api, inventory_feeds, feeds
 from .access import access, digest
 from .connection_http import ConnectionFailure, validate_url, transport
+from . import resource_inventory, cloud_graph, access_observations
 from .db import Base, Asset, Alert, AuditEvent, session_scope, utcnow
 from .events import bus
 
@@ -89,13 +90,14 @@ def prepare(config):
     config.url = config.url.strip().rstrip("/")
     config.name = config.name.strip()
     validate_url(config.url, config.provider)
+    cloud_sources.validate(config)
     if config.auth == "Microsoft OAuth":
         if not re.fullmatch(GUID + "/" + GUID, config.username):
             raise ConnectionFailure("Enter tenant ID and client ID as two GUIDs separated by a slash.")
     elif config.auth == "Basic":
         if not config.username.strip() or ":" in config.username:
             raise ConnectionFailure("Enter the API username.")
-    else:
+    elif config.auth not in ("Service account","AWS Signature V4","Falcon OAuth"):
         config.username = ""
     secret = config.secret.get_secret_value()
     if config.id:
@@ -105,6 +107,10 @@ def prepare(config):
                 raise ConnectionFailure("Create a separate connection for a different provider.")
             if not secret and all(getattr(prior, k) == getattr(config, k) for k in ("url","username","auth")):
                 secret = cipher().decrypt(prior.credential.encode()).decode()
+    if config.auth == "Service account":
+        if not secret.strip().startswith("-----BEGIN PRIVATE KEY-----"):
+            raise ConnectionFailure("Enter the service account PEM private key.")
+        return secret
     if not secret.strip() or "\r" in secret or "\n" in secret:
         raise ConnectionFailure("Enter the credential for this URL and account.")
     return secret
@@ -112,21 +118,40 @@ def prepare(config):
 
 def download(config, secret, test=False, since=None):
     try:
+        if config.provider in access_observations.LABELS:
+            return False, access_observations.download(config,transport(config,secret))
         kind, items = vendor_api.fetch(config.provider, transport(config, secret), test, since=since)
         values = {}
-        inventory = kind in ("NetBox","Intune","ServiceNow")
+        inventory = kind in ("NetBox","Intune","ServiceNow","Generic","EC2")
         if inventory:
+            cloud_keys = {}
+            if config.provider in resource_inventory.KINDS:
+                enriched = [(resource_inventory.normalize(config,item),cloud_graph.facts(config,item)) for item in items]
+                items = [row for row,_ in enriched]
+            if config.provider in ("aws","azure","gcp",*resource_inventory.KINDS):
+                cloud_keys = dict(cloud_findings.inventory_keys(config,item) for item in items)
+                items = [{k:v for k,v in item.items() if not k.startswith("_")} for item in items]
             for i in range(0,len(items),250):
                 values.update(inventory_feeds.records(kind, items[i:i+250]))
+            for key,aliases in cloud_keys.items():
+                values[key]["_cloud_keys"] = aliases
+            if config.provider in resource_inventory.KINDS:
+                for row, facts in enriched:
+                    values[row["external_id"]]["_cloud_facts"] = {**facts,"source":config.id}
         else:
             for record in items:
-                event, evidence = feeds.normalize(kind, record)
-                reported = record.get("_occurred_at")
+                if config.provider in cloud_findings.KINDS:
+                    event, evidence, reported = cloud_findings.normalize(config,record)
+                else:
+                    event, evidence = feeds.normalize(kind, record)
+                    reported = record.get("_occurred_at")
                 stamp = None
                 if reported:
                     stamp = datetime.fromisoformat(reported.replace("Z", "+00:00"))
                     if stamp.tzinfo:
                         stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+                if kind == "Splunk":
+                    evidence["search_id"] = str(record["sid"])[:256]
                 if record.get("_host"):
                     evidence["host"] = str(record["_host"])[:255]
                 values[event.event_id] = (event, evidence, stamp)
@@ -140,6 +165,10 @@ def download(config, secret, test=False, since=None):
 
 
 def persist(db, source, inventory, values, now):
+    if source.provider in access_observations.LABELS:
+        db.merge(access_observations.Snapshot(source=source.id,counts=values))
+        source.count = sum(values.values())
+        return
     prefix = "inv-" if inventory else "EXT-"
     ids = {key:prefix + digest(source.id + ":" + key) for key in values}
     model = Asset if inventory else Alert
@@ -147,6 +176,10 @@ def persist(db, source, inventory, values, now):
     keys = list(ids.values())
     for i in range(0,len(keys),500):
         existing.update({r.id:r for r in db.query(model).filter(model.id.in_(keys[i:i+500]))})
+    if inventory and source.provider in resource_inventory.KINDS:
+        for old in db.query(Asset).filter(Asset.software["cloud_facts"]["source"].as_string()==source.id):
+            if old.id not in existing:
+                old.software = {k:v for k,v in old.software.items() if k not in ("cloud_facts","cloud_keys")}
     hosts = {}
     if not inventory and values:
         for aid, hostname in db.query(Asset.id, Asset.hostname):
@@ -162,7 +195,10 @@ def persist(db, source, inventory, values, now):
                             status="discovered", managed=False, zone="unknown", first_seen=now)
                 db.add(row)
             for field, value in data.items():
-                setattr(row, field, value)
+                if field in ("_cloud_keys","_cloud_facts"):
+                    row.software = {**(row.software or {}),field[1:]:value}
+                else:
+                    setattr(row, field, value)
             row.discovery_sources = [label]
             row.last_seen = now
         else:
@@ -175,6 +211,8 @@ def persist(db, source, inventory, values, now):
             row.asset_id = hosts.get(str(evidence.get("host","")).casefold())
             row.evidence = {"event_id":external, "connection_id":source.id, **evidence}
             row.source = label
+    if source.provider in cloud_findings.KINDS or source.provider in ("aws","azure","gcp",*resource_inventory.KINDS):
+        cloud_findings.reconcile(db)
     source.count = len(values)
 
 
@@ -203,7 +241,8 @@ def sync(key, revision, actor, automatic=False):
             current.error = current.lease = current.expires = None
             current.last_success = start
             current.next_run = utcnow()+timedelta(minutes=current.interval) if current.enabled else None
-            audit(db,current,actor,f"API sync completed · {len(values)} records")
+            count = current.count
+            audit(db,current,actor,f"API sync completed · {count} records")
     except HTTPException:
         raise
     except Exception as exc:
@@ -218,8 +257,116 @@ def sync(key, revision, actor, automatic=False):
                 audit(db,current,actor,"API sync failed · " + reason)
         raise HTTPException(502, reason) from None
     bus.publish("asset" if inventory else "alert", {"connection":key})
-    if inventory:
+    if inventory or row.provider in cloud_findings.KINDS:
+        from .graphsvc import invalidate_cache
+        invalidate_cache()
         bus.publish("graph", {"connection":key})
+        if inventory:
+            bus.publish("alert", {"connection":key})
     bus.publish("settings", {"reason":"connections"})
-    return {"count":len(values)}
+    return {"count":count}
+
+
+@router.get("")
+def catalog():
+    with session_scope() as db:
+        return {"providers":vendor_api.PROVIDERS,
+                "connections":[s.public() for s in db.query(Source).order_by(Source.name)]}
+
+
+@router.post("/test")
+@router.post("/save")
+def configure(config: Config, request: Request):
+    actor = request.state.principal
+    try:
+        secret = prepare(config)
+        _, sample = download(config, secret, test=True)
+    except ConnectionFailure as exc:
+        raise HTTPException(400, str(exc)) from None
+    if request.url.path.endswith("/test"):
+        return {"count":sum(sample.values()) if config.provider in access_observations.LABELS else len(sample)}
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        if db.query(Source).filter(Source.name == config.name, Source.id != config.id).first():
+            raise HTTPException(409,"Choose a unique connection name.")
+        if config.id:
+            row = require(db,config.id,config.revision)
+            if row.url != config.url or row.username != config.username:
+                db.query(access_observations.Snapshot).filter_by(source=row.id).delete()
+                row.last_success = None
+                row.count = 0
+        else:
+            row = Source(id=secrets.token_hex(12),revision=0)
+            db.add(row)
+        for key, value in config.model_dump(exclude={"id","revision","secret"}).items():
+            setattr(row,key,value)
+        row.credential = cipher().encrypt(secret.encode()).decode()
+        row.revision += 1
+        row.lease = row.expires = row.error = None
+        row.next_run = utcnow() if row.enabled else None
+        audit(db,row,actor,"Verified API connection saved")
+    bus.publish("settings", {"reason":"connections"})
+    return row.public()
+
+
+@router.post("/{key}/{action}")
+def action(key: str, action: Literal["sync","pause","resume","delete"], revision: int, request: Request):
+    if action == "sync":
+        return sync(key, revision, request.state.principal)
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = require(db,key,revision)
+        row.revision += 1
+        row.lease = row.expires = None
+        row.enabled = action == "resume"
+        row.next_run = utcnow() if row.enabled else None
+        audit(db,row,request.state.principal,"API connection " + action)
+        if action == "delete":
+            if row.provider in resource_inventory.KINDS:
+                persist(db,row,True,{},utcnow())
+            db.query(access_observations.Snapshot).filter_by(source=row.id).delete()
+            db.delete(row)
+    if action == "delete":
+        from .graphsvc import invalidate_cache
+        invalidate_cache()
+        bus.publish("graph", {"connection":key})
+        bus.publish("alert", {"connection":key})
+    bus.publish("settings", {"reason":"connections"})
+    return {"ok":True}
+
+
+def due():
+    now = utcnow()
+    with session_scope() as db:
+        return db.query(Source.id, Source.revision).filter(
+            Source.enabled.is_(True), Source.next_run <= now,
+            or_(Source.lease.is_(None), Source.expires <= now)
+        ).order_by(Source.next_run).limit(4).all()
+
+
+async def worker():
+    async def run(key, revision):
+        try:
+            await asyncio.to_thread(sync, key, revision, "scheduler", True)
+        except HTTPException:
+            # Failed deliveries are persisted by sync. A concurrent edit cancels the old run.
+            pass
+    while True:
+        try:
+            jobs = await asyncio.to_thread(due)
+            await asyncio.gather(*(run(key, revision) for key, revision in jobs))
+        except Exception:
+            logging.getLogger(__name__).error("Failed to process the API sync schedule")
+        await asyncio.sleep(3)
+
+
+@asynccontextmanager
+async def scheduler():
+    task = asyncio.create_task(worker()) if access.production else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 

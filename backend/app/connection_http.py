@@ -14,6 +14,10 @@ class ConnectionFailure(Exception):
     """Only fixed messages safe for administrators."""
 
 
+class PermissionDenied(ConnectionFailure):
+    pass
+
+
 def resolve(host, port):
     addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for _, _, _, _, addr in addresses:
@@ -54,8 +58,10 @@ def exchange(url, method, headers, data, timeout):
             path = target.path + ("?" + target.query if target.query else "")
             conn.request(method, path, body=data, headers={"Accept":"application/json", **headers})
             response = conn.getresponse()
-            if response.status in (401, 403):
+            if response.status == 401:
                 raise ConnectionFailure("Access denied. Check the credential and read permissions.")
+            if response.status == 403:
+                raise PermissionDenied("Access denied. Check the credential and read permissions.")
             if response.status == 429:
                 raise ConnectionFailure("Rate limit reached. Increase the sync interval.")
             if not 200 <= response.status < 300:
@@ -64,6 +70,8 @@ def exchange(url, method, headers, data, timeout):
             body = response.read(limit + 1)
             if len(body) > limit:
                 raise ConnectionFailure("One API page exceeded 8 MiB. Reduce the source scope.")
+            if target.hostname.startswith("ec2.") and target.hostname.endswith(".amazonaws.com") and target.path == "/":
+                return body
             return json.loads(body)
         finally:
             conn.close()
@@ -71,11 +79,24 @@ def exchange(url, method, headers, data, timeout):
 
 def transport(config, secret):
     deadline = time.monotonic() + 120
+    from . import cloud_sources
     auth = config.auth
+    cloud_sources.validate(config)
+    if auth == "AWS Signature V4":
+        if config.provider in ("securityhub","guardduty","aws_assets","aws_logs"):
+            return cloud_sources.cloud_findings.aws_reader(config,secret,exchange,deadline)
+        return cloud_sources.ec2(config,secret,exchange,deadline)
+    if auth == "Service account":
+        secret = cloud_sources.gcp_token(config,secret,exchange)
+        auth = "Bearer"
+    if auth == "Falcon OAuth":
+        data = urlencode(dict(client_id=config.username, client_secret=secret)).encode()
+        secret = exchange(config.url+"/oauth2/token","POST",{"Content-Type":"application/x-www-form-urlencoded"},data,12)["access_token"]
+        auth = "Bearer"
     if auth == "Microsoft OAuth":
         tenant, client = config.username.split("/")
         data = urlencode(dict(grant_type="client_credentials", client_id=client, client_secret=secret,
-                              scope="https://graph.microsoft.com/.default")).encode()
+                              scope=("https://api.loganalytics.io/.default" if config.provider=="azure_logs" else "https://management.azure.com/.default" if config.provider in ("azure","azure_assets","sentinel","defendercloud") else "https://graph.microsoft.com/.default"))).encode()
         token = exchange(f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token", "POST",
                          {"Content-Type":"application/x-www-form-urlencoded"}, data, 12)
         secret = token["access_token"]
@@ -95,9 +116,14 @@ def transport(config, secret):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ConnectionFailure("Sync exceeded two minutes. Reduce the source scope.")
-        if method not in ("GET", "POST") or not path.startswith("/") or path.startswith("//") or ".." in path:
+        if method not in ("GET", "POST") or (not path.startswith("/") and not (config.provider=="gcp_assets" and path in (":searchAllResources",":searchAllIamPolicies"))) or path.startswith("//") or ".." in path:
             raise ConnectionFailure("Unexpected API path.")
         url = config.url + path
+        if config.provider=="gcp_logs":
+            url = "https://logging.googleapis.com/v2/entries:list"
+        if config.provider=="azure_assets":
+            url = "https://management.azure.com" + path
+            json = {**json, "subscriptions":[config.url.rsplit("/",1)[1]]}
         if params:
             url += ("&" if "?" in path else "?") + urlencode(params, doseq=True)
         return exchange(url, method, headers, encoding.dumps(json).encode() if json is not None else None,

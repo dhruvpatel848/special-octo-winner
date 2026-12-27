@@ -358,7 +358,7 @@ def normalize(raw: dict[str, Any], *, instance_ids: bool = False) -> dict[str, A
                 "ip": nics[0].get("networkIP") if nics else None, "os": _os_of(inst), "vendor": "Google Cloud",
                 "model": _last(inst.get("machineType")), "owner": labels.get("owner") or labels.get("team"),
                 "criticality": _crit(labels, bool(ext)), "status": "healthy" if inst.get("status") == "RUNNING" else "degraded",
-                "software": {"project": project, "zone": zone, "gcp_status": inst.get("status"), "external_ips": ext,
+                "software": {"project": project, "zone": zone, "instance_id": inst.get("id"), "gcp_status": inst.get("status"), "external_ips": ext,
                              "service_accounts": [sa.get("email") for sa in inst.get("serviceAccounts") or []],
                              "labels": labels, "network_tags": sorted(tags), "created": inst.get("creationTimestamp")},
                 "tags": sorted({"gcp", *(["external-ip"] if ext else [])} | {f"tag:{t}" for t in tags})}
@@ -584,6 +584,10 @@ def persist(norm: dict[str, Any]) -> dict[str, int]:
                 for k, val in vf.items():
                     setattr(vrow, k, val)
 
+        from ..cloud_findings import reconcile
+        reconcile(s)
+    from ..graphsvc import invalidate_cache
+    invalidate_cache()
     return {"assets_added": added, "assets_updated": updated, "edges_added": new_edges, "cloud_findings": cloud_vulns}
 
 

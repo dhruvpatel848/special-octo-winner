@@ -88,7 +88,12 @@ def graph_payload() -> dict[str, Any]:
         return _GRAPH_CACHE["payload"]
 
     g = build_graph()
+    from .cloud_findings import CloudLink
+    from .db import Alert
+    from sqlalchemy import func
     with session_scope() as s:
+        counts = dict(s.query(CloudLink.asset_id,func.count()).join(Alert,Alert.id==CloudLink.alert_id)
+                      .filter(Alert.status.in_(("new","triaged","correlated"))).group_by(CloudLink.asset_id).all())
         services = {bs.id: bs.to_dict() for bs in s.query(BusinessService).all()}
     svc_of: dict[str, list[str]] = {}
     for sid, bs in services.items():
@@ -101,10 +106,14 @@ def graph_payload() -> dict[str, Any]:
         sw = dict(data.get("software") or {})
         if "classification_tier" not in sw or "risk_score" not in sw:
             sw.update(classifier.classify_asset({"id": n, **data}))
-        nodes.append({**data, "software": sw, "services": svc_of.get(n, []), "centrality": round(cent.get(n, 0), 3)})
+        nodes.append({**data, "cloud_alerts":counts.get(n,0), "software": sw, "services": svc_of.get(n, []), "centrality": round(cent.get(n, 0), 3)})
     edges = [{"id": f"{u}->{v}", "source": u, "target": v, **d} for u, v, d in g.edges(data=True)]
-    payload = {"nodes": nodes, "edges": edges, "services": list(services.values()),
-               "stats": {"nodes": g.number_of_nodes(), "edges": g.number_of_edges(),
+    from .cloud_graph import project
+    cloud_edges, trails = project(nodes)
+    edges.extend(cloud_edges)
+    g.add_edges_from((e["source"],e["target"]) for e in cloud_edges)
+    payload = {"cloud_paths":trails,"nodes": nodes, "edges": edges, "services": list(services.values()),
+               "stats": {"nodes": g.number_of_nodes(), "edges": len(edges),
                          "components": nx.number_weakly_connected_components(g) if len(g) else 0}}
     _GRAPH_CACHE["ts"] = now
     _GRAPH_CACHE["payload"] = payload

@@ -87,12 +87,6 @@ def register(item: Registration, request: Request):
     return {"id": fid, "token": key}
 
 
-@router.post(BASE + "/{fid}/import")
-async def upload(fid: str, revision: int, request: Request):
-    payload = await read_payload(request)
-    return await run_in_threadpool(accept, request.state.user, fid, payload, revision)
-
-
 @router.post(BASE + "/{fid}/{action}")
 def change(fid: str, action: Literal["rotate", "disable"], revision: int, request: Request):
     key = secrets.token_urlsafe(40) if action == "rotate" else None
@@ -170,18 +164,16 @@ def records(kind, payload):
         raise HTTPException(422, f"Check the {kind} export format, identifiers and IP addresses.") from None
 
 
-def accept(user: User, fid: str, payload, revision=None):
+def accept(user: User, fid: str, payload):
     now = utcnow()
     with session_scope() as db:
         guard = update(InventoryFeed).filter_by(id=fid).where(InventoryFeed.key_hash.is_not(None))
         if user.role == "inventory" and user.principal == "inventory:" + fid:
             guard = guard.filter_by(key_hash=user.sha256).values(checked=now)
-        elif user.role == "admin" and revision is not None:
-            guard = guard.filter_by(revision=revision).values(received=now)
         else:
             raise HTTPException(403, "Inventory access required.")
         if db.execute(guard).rowcount != 1:
-            raise HTTPException(409 if revision is not None else 401, "Source changed or disabled.")
+            raise HTTPException(401, "Source changed or disabled.")
         if payload is None:
             return {"ok": True}
         feed = db.get(InventoryFeed, fid)

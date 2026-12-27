@@ -6,6 +6,8 @@ from pathlib import Path
 
 _TMP = tempfile.mkdtemp(prefix="cyber-test-")
 os.environ["CYBER_DATA_DIR"] = _TMP
+os.environ["DATABASE_URL"] = "sqlite:///" + (Path(_TMP) / "cyberdefense.db").as_posix()
+os.environ["CHECKPOINT_DB"] = str(Path(_TMP) / "checkpoints.db")
 os.environ["SANDBOX_RUNTIME"] = str(Path(_TMP) / "sandbox")
 os.environ["SANDBOX_BASE_PORT"] = os.environ.get("TEST_SANDBOX_BASE_PORT", "8781")
 os.environ["LLM_MODE"] = "offline"
@@ -24,4 +26,14 @@ def client():
     from app.main import app
     with TestClient(app) as c:
         yield c
-    shutil.rmtree(_TMP, ignore_errors=True)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    # Windows cannot remove SQLite files while connections remain open.
+    workflow = sys.modules.get("app.workflow")
+    if workflow and workflow.manager is not None:
+        workflow.manager.conn.close()
+    db = sys.modules.get("app.db")
+    if db:
+        db.engine.dispose()
+    shutil.rmtree(_TMP)

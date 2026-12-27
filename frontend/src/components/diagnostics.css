@@ -1,0 +1,17 @@
+.diagnosis{font-size:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.diag-ribbon>:is(a,button){display:flex;align-items:center;text-align:left;gap:14px;padding:20px;color:#cbc6c4;transition:background .2s;border-radius:16px}
+.diag-ribbon>:is(a,button):hover,.diag-line:hover{background:#ffffff09;color:white}
+.diag-ribbon strong{display:block;font-size:clamp(22px,2vw,30px);color:white;font-weight:600}
+.diag-ribbon svg:first-child{padding:10px;width:40px;height:40px;background:#ffffff0a;border-radius:12px;color:#fff}
+.diag-ribbon svg:last-child{width:16px;margin-left:auto}
+.diag-line{display:flex;gap:12px;align-items:center;padding:14px 2px;border-bottom:1px solid #ffffff0e}
+.diag-line small{display:block;color:#b5afae;margin-top:4px;font-size:12px}
+.diag-line meter{width:26%;height:12px;accent-color:#fe4a23}
+.diag-line meter::-webkit-meter-optimum-value{background:linear-gradient(90deg,#8d5cfc,#fe4a23)}
+.diag-bars{margin-top:15px;height:205px;display:flex;justify-content:space-around;background:repeating-linear-gradient(0deg,#ffffff0c 0 1px,transparent 1px 41px)}
+.diag-bars div{display:flex;flex-direction:column;align-items:center;justify-content:end;width:15%}
+.diag-bars i{width:58%;background:#fe4a23;border-radius:5px}
+.diag-bars i+i{background:#8d5cfc}
+.diag-bars b,.diag-bars small{font-size:12px;padding:5px 0}
+.diag-bars small{color:#bbb}
+@media(max-width:700px){.diag-ribbon svg{display:none}.diag-ribbon>:is(a,button){padding:14px}.diag-line{gap:6px}.diag-bars small{font-size:10px}}

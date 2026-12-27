@@ -13,6 +13,7 @@ const tokens = Object.fromEntries(['admin'].map(role=>[role,randomBytes(32).toSt
 const users = Object.fromEntries(Object.entries(tokens).map(([role,token])=>[role,{role,sha256:createHash('sha256').update(token).digest('hex')}]))
 const dir=mkdtempSync(join(tmpdir(),'review-test-'))
 const python=process.env.TEST_PYTHON || (process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python')
+const credential=randomBytes(32).toString('hex')
 const server=spawn(python,['-u','-c',`
 import asyncio, os, socket, uvicorn, sys
 from pathlib import Path
@@ -37,6 +38,9 @@ sock.bind(("127.0.0.1",0))
 origin = "http://127.0.0.1:"+str(sock.getsockname()[1])
 os.environ["AEGIS_ORIGIN"] = origin
 from app.main import app
+from app.connections import scheduler
+import connector_receiver
+receiver=connector_receiver.start(directory,os.environ["TEST_API_KEY"])
 from app.identity import check_configuration
 from app.events import bus
 from app.db import init_db, session_scope, Asset, Vulnerability
@@ -50,13 +54,15 @@ async def isolated(app):
         db.flush()
         db.add(Vulnerability(id="test-finding", asset_id="test-host", title="Outdated service", cve="test",
             software="service",installed_version="1", fixed_version="2",cvss=6,exploitability=0.5))
-    yield
+    async with scheduler():
+        yield
 from fastapi import FastAPI
 backend=app
 app=FastAPI(lifespan=isolated)
 app.mount("/assets",StaticFiles(directory="../frontend/dist/assets"))
 @app.get("/threats")
 @app.get("/settings")
+@app.get("/diagnostics")
 @app.get("/graph")
 @app.get("/approvals")
 def page():
@@ -74,9 +80,10 @@ threading.Thread(target=stop,daemon=True).start()
 print(origin)
 with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
     runner.run(server.serve(sockets=[sock]))
+receiver.shutdown()
 listener.stop()
 `],{cwd:fileURLToPath(new URL('../../backend/',import.meta.url)),windowsHide:true,
-  env:{...process.env,EMBER_ADMIN_EMAIL:'test-admin@example.org',EMBER_SMTP_HOST:'',AEGIS_USERS:JSON.stringify(users),AEGIS_ADMIN_TOKEN:'',AEGIS_ENV:'production',
+  env:{...process.env,TEST_API_KEY:credential,EMBER_ADMIN_EMAIL:'test-admin@example.org',EMBER_SMTP_HOST:'',AEGIS_USERS:JSON.stringify(users),AEGIS_ADMIN_TOKEN:'',AEGIS_ENV:'production',
     CYBER_DATA_DIR:dir,SANDBOX_RUNTIME:join(dir,'runtime'),DATA_SOURCE:'live',DEFENCE_SANDBOX:'0',
     ENABLE_LEGACY_HOST_WRITES:'0',GCP_DISCOVERY:'0',LLM_MODE:'offline',AEGIS_INTEGRATION_KEY:randomBytes(32).toString('base64url')+'='}})
 server.stderr.pipe(process.stderr)
@@ -188,33 +195,103 @@ try {
   await admin.getByRole('button',{name:'Confirm change'}).click()
   await admin.locator('[data-account="test-operator@example.org"]').getByText('Disabled').waitFor()
   assert.equal((await (await submitter.request.get(new URL('/api/session',submitter.url()).href)).json()).authenticated,false)
-  const inventory=admin.locator('#settings-Inventory')
-  await inventory.getByLabel('Connection name').fill('IT inventory')
-  await inventory.getByText('Add inventory source').click()
-  const inventoryToken=await inventory.getByLabel('Inventory token',{exact:true}).inputValue()
-  const imported=await admin.request.post(origin+'/api/ingest/assets',{
-    headers:{Authorization:'Bearer '+inventoryToken},
-    data:{result:[{sys_id:'ci-1',name:'billing.internal'}]}
-  })
-  assert.equal(imported.status(),200)
-  const assetId=(await imported.json()).ids['ci-1']
-  const alerts=admin.locator('#settings-Alerts')
-  await alerts.getByLabel('Source format').selectOption('Splunk')
-  await alerts.getByLabel('Source name').fill('Operations')
-  await alerts.getByText('Register source').click()
-  const alertToken=await alerts.getByLabel('Source token').inputValue()
-  const received=await admin.request.post(origin+'/api/ingest/alerts',{
-    headers:{Authorization:'Bearer '+alertToken},
-    data:{sid:'event-1',search_name:'Policy review',result:{asset_id:assetId,severity:'high',host:'billing.internal'}}
-  })
-  assert.equal(received.status(),200)
+  const connections=admin.locator('#settings-Connections')
+  const url='https://127.0.0.1:'+readFileSync(join(dir,'api-port'),'utf8')
+  for (const [provider,name] of [['servicenow','Inventory'],['elastic','Operations'],['splunk','Splunk test'],['wazuh','Wazuh test'],['sentinel','Sentinel test'],['crowdstrike','Falcon test'],['securityhub','Hub test'],['aws','AWS test'],['guardduty','GuardDuty test'],['azure','Azure test'],['defendercloud','Defender Cloud test'],['gcp','GCP test'],['scc','SCC test'],['aws_assets','Config test'],['azure_assets','Resource Graph test'],['gcp_assets','Cloud Asset test'],['aws_logs','AWS logs'],['azure_logs','Azure logs'],['gcp_logs','GCP logs']]){
+    await connections.getByText('Add connection',{exact:true}).click()
+    await connections.getByRole('combobox',{name:/Provider/}).selectOption(provider)
+    if(provider==='wazuh')await connections.getByRole('combobox',{name:/Authentication/}).selectOption('Bearer')
+    await connections.getByLabel('Connection name').fill(name)
+    const guid='12345678-1234-1234-1234-123456789abc'
+    if(['azure_logs','azure_assets','azure','sentinel','defendercloud'].includes(provider)){
+      await connections.getByLabel(provider==='azure_logs'?'Workspace ID':'Subscription ID').fill(guid)
+      await connections.getByLabel('Tenant ID / Client ID').fill(guid+'/'+guid)
+      if(provider==='sentinel'){
+        await connections.getByLabel('Resource group').fill('security')
+        await connections.getByLabel('Workspace name').fill('incident-workspace')
+      }
+    }else if(provider==='crowdstrike'){
+      await connections.getByLabel('Client ID').fill('test-falcon-client')
+    }else if(['aws_logs','aws_assets','aws','securityhub','guardduty'].includes(provider)){
+      if(provider==='aws_logs')await connections.getByLabel('Log group').fill('/aws/flow')
+      if(provider==='guardduty')await connections.getByLabel('Detector ID').fill('a'.repeat(32))
+      await connections.getByLabel('AWS region').fill('us-east-1')
+      await connections.getByLabel('Access key ID').fill('AKIA'+'X'.repeat(16))
+    }else if(['gcp_logs','gcp_assets','gcp','scc'].includes(provider)){
+      await connections.getByLabel('Project ID').fill('project-test')
+      await connections.getByLabel('Service account email').fill('reader@project-test.iam.gserviceaccount.com')
+      await connections.getByLabel('PEM private key').fill(readFileSync(join(dir,'test.key'),'utf8'))
+    }else await connections.getByLabel('API URL').fill(url)
+    if(!['gcp_logs','gcp_assets','gcp','scc'].includes(provider))await connections.getByLabel('Credential',{exact:true}).fill(credential)
+    await connections.getByLabel('Sync interval (minutes)').fill('1')
+    await connections.getByText('Test connection',{exact:true}).click()
+    await connections.getByText(/Connection verified/).waitFor()
+    await connections.getByText('Save connection',{exact:true}).click()
+    const row=connections.locator('[data-connection="'+name+'"]')
+    await row.getByText('Active',{exact:true}).waitFor({timeout:24000})
+    await row.getByText('Pause',{exact:true}).click()
+    await row.getByText('Paused',{exact:true}).waitFor()
+    await row.getByText('Sync now',{exact:true}).click()
+    await row.locator('button:enabled').first().waitFor()
+    const response=await admin.request.get(origin+'/api/integrations/connections')
+    assert(!(await response.text()).includes(credential))
+    assert.equal((await response.json()).connections.find(c=>c.name===name).count,({azure_logs:9,scc:2,gcp_assets:3,azure_assets:2,aws_assets:3})[provider]??1)
+  }
+  await admin.goto(origin+'/diagnostics')
+  await admin.getByText('Investigation queue',{exact:true}).waitFor()
+  await admin.getByRole('button',{name:'Recent',exact:true}).click()
+  await admin.setViewportSize({width:1440,height:960})
+  await admin.screenshot({path:join(dir,'diagnostics-desktop.png')})
+  await admin.setViewportSize({width:390,height:844})
+  await admin.screenshot({path:join(dir,'diagnostics-mobile.png')})
+  assert(await admin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await admin.getByRole('button',{name:'Cloud access',exact:true}).click()
+  for(const [name,metric,n] of [['AWS logs','Network allows','1'],['GCP logs','Access denials','1'],['Azure logs','Network denies','7']]){
+    const card=admin.locator('.diagnosis article').filter({hasText:name})
+    await card.getByText(metric,{exact:true}).locator('..').getByText(n,{exact:true}).waitFor()
+  }
+  assert(await admin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await admin.setViewportSize({width:1440,height:960})
+  console.log('PASS: mobile diagnostics and provider access summaries')
+  await admin.goto(origin+'/graph')
+  await admin.getByRole('tab',{name:'Access logs',exact:true}).click()
+  const azureSummary=admin.locator('.diagnosis article').filter({hasText:'Azure logs'})
+  await azureSummary.getByText('Network denies').locator('..').getByText('7',{exact:true}).waitFor()
+  await azureSummary.locator('summary').click()
+  await azureSummary.getByText(/Only available tables contribute/).waitFor()
+  await admin.getByRole('tab',{name:'Cloud',exact:true}).click()
+  await admin.getByText(/World ingress/).first().waitFor()
+  await admin.getByRole('button',{name:'IAM',exact:true}).click()
+  await admin.getByText(/roles\/storage.objectViewer/).waitFor()
+  await admin.getByText(/sql-reader/).waitFor()
+  await admin.getByRole('button',{name:'Dependencies',exact:true}).click()
+  for(const relation of ['protected by','role scope','granted role'])await admin.getByText(relation,{exact:true}).waitFor()
+  await admin.getByRole('tab',{name:/Attack paths/}).click()
+  const trail=admin.locator('article').filter({hasText:'sg-web'}).filter({hasText:'front-end'})
+  await trail.getByText('Reachability unknown · Why?').click()
+  await trail.getByText(/cannot confirm this path/).waitFor()
+  await trail.getByRole('button',{name:/front-end/}).click()
+  await admin.getByRole('tab',{name:/Connections/}).last().click()
+  await admin.locator('.asset-connection').filter({hasText:'sg-web'}).waitFor()
+  console.log('PASS: multi-cloud grants, exposure, dependencies and cloud path to asset details')
+  for(const [hostname,title,count] of [['aws-test','Hub exposure',2],['aws-test','GuardDuty exposure',2],['az-test','Azure exposure',1],['gce-test','SCC exposure',1],['logs-bucket','Hub exposure',2],['logs-bucket','GuardDuty exposure',2],['orders-db','Azure exposure',1],['edge-rule','Firewall exposure',1]]){
+    await admin.goto(origin+'/graph')
+    await admin.getByLabel('Search network assets').fill(hostname)
+    const member=admin.locator('.network-member').filter({hasText:hostname})
+    await member.getByText(count+' cloud alert'+(count===1?'':'s'),{exact:true}).waitFor()
+    await member.locator('button').first().click()
+    await admin.getByRole('link',{name:new RegExp(title)}).click()
+    await admin.locator('.det-asset').filter({hasText:hostname}).click()
+    await admin.getByRole('tab',{name:/Actions/}).waitFor()
+  }
+  console.log('PASS: four cloud finding sources, Graph to Detections and linked asset, including inventory after finding')
   await admin.goto(origin+'/threats')
   await admin.getByLabel('Search alerts').fill('billing.internal')
   await admin.locator('button.det-row').filter({hasText:'billing.internal'}).click()
   await admin.getByText('Observed evidence').waitFor()
   await admin.locator('.det-asset').click()
   await admin.getByRole('tab',{name:/Actions/}).waitFor()
-  console.log('PASS: CMDB import, Splunk event, linked detection and asset panel')
+  console.log('PASS: scheduled nineteen-provider HTTPS sync, linked detection and asset panel')
   console.log('PASS: STARTTLS invitations, UI enrollment, password recovery, mobile submission, independent approval, audit events, no remediation')
 } finally {
   if(browser)for(const context of browser.contexts())await context.close()

@@ -89,6 +89,7 @@ function shortLabel(n: any): string {
   const name = String(n.hostname || n.id)
     .replace(/^gcp-vm-.*?-/, '')
     .replace(/\s*\(asia-south1\)/, '')
+  if(n.cloud_alerts)return name+"\n"+n.cloud_alerts+" cloud alerts"
   const risk = n.software?.risk_score
   if ((n.tags ?? []).includes('internet-exposed')) return `${name}\nEXPOSED${risk==null?'':' · Risk '+risk}`
   if (n.category === 'server' && n.ip) return `${name}\n${n.ip}`

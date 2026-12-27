@@ -44,7 +44,7 @@ function Endpoint({kind,count}:{kind:string;count:number}){
 function FlowRow({flow,onSelect}:SelectAsset & {flow:Flow}){
   const [limit,setLimit]=useState(12)
   const count=(key:'from'|'to')=>new Set(flow.pairs.map(p=>p[key]?.id)).size
-  const asset=(n:Asset)=><button onClick={()=>onSelect(n.id)}>{label(n)} <ArrowUpRight size={15}/></button>
+  const asset=(n:Asset)=><button onClick={()=>onSelect(n.id)}>{label(n)} {n.cloud_alerts?<strong className="text-warn">{n.cloud_alerts} cloud alerts</strong>:null} <ArrowUpRight size={15}/></button>
   return <details className="flow-row">
     <summary>
       <Endpoint kind={flow.source} count={count('from')}/>

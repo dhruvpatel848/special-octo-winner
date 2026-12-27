@@ -1,3 +1,5 @@
+import { CloudEvidence } from './CloudEvidence'
+import { Link } from 'react-router-dom'
 import { FixReview, ReviewTrail, useFixHistory } from './FixReview'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, ChevronRight, RefreshCw, Search, ShieldCheck } from 'lucide-react'
@@ -23,7 +25,7 @@ type Asset = {
   software?:{risk_score?:number;governance_gaps?:string[];classification_tier?:string}
   vulnerabilities:Finding[]
   dependencies:{id:string;source:string;target:string;relation:string;criticality:string;discovered:boolean}[]
-  alerts:{id:string;title:string;severity:string;status:string}[]
+  alerts:{evidence?:{cloud_finding?:string};id:string;title:string;severity:string;status:string}[]
   telemetry:{id:string;source:string;event_type:string;payload:unknown}[]
   evidence:{id:string;execution:string;stage:string;title:string}[]
 }
@@ -92,7 +94,10 @@ function Inspector({asset:a,graph,paths,failed,navigate,initial}:{asset:Asset;gr
     add(sameFix?.fixed_version||p.recommended_break,p.id,'paths',routeKey(p))
   }
   if(weak?.remediation && !actions.has(weak.remediation.trim()))add(weak.remediation,'Priority asset','',weak.asset_id)
-  const connections=a.dependencies.map(d=>{
+  const cloud=nodes.get(a.id)?.cloud
+  const cloudCount=graph?.cloud_paths?.filter(p=>p.nodes.includes(a.id)).length??0
+  const links=[...a.dependencies,...(graph?.edges??[]).filter(e=>e.cloud&&(e.source===a.id||e.target===a.id)).map(e=>({...e,criticality:e.detail,discovered:true}))]
+  const connections=links.map(d=>{
     const outgoing=d.source===a.id
     const other=outgoing?d.target:d.source
     const node=nodes.get(other)
@@ -117,12 +122,19 @@ function Inspector({asset:a,graph,paths,failed,navigate,initial}:{asset:Asset;gr
     {a.software?.classification_tier && <p>Classification · {titleCase(a.software.classification_tier)}</p>}
     </details>
     {!!a.software?.governance_gaps?.length && <p className="asset-gaps">Governance gaps · {a.software.governance_gaps.map(titleCase).join(' · ')}</p>}
+    {a.alerts.some(x=>x.evidence?.cloud_finding)&&<details open className="rounded-xl bg-ink-800 p-3">
+      <summary className="cursor-pointer font-semibold">Cloud alerts</summary>
+      <div className="max-h-56 overflow-auto">{a.alerts.filter(x=>x.evidence?.cloud_finding).map(x=>
+        <Link key={x.id} to={'/threats?id='+encodeURIComponent(x.id)} className="asset-line hover:text-accent">
+          <SeverityBadge value={x.severity}/>{x.title}<ArrowUpRight size={16}/>
+        </Link>)}</div>
+    </details>}
     <Tabs value={tab} onValueChange={value=>{setTab(value);setFinding('')}}>
       <TabsList aria-label="Asset investigation" className="asset-tabs">
         <TabsTrigger value="actions">Actions <span>{actions.size}</span></TabsTrigger>
         <TabsTrigger value="findings">Vulnerabilities <span>{findings.length}</span></TabsTrigger>
-        <TabsTrigger value="links">Connections <span>{a.dependencies.length}</span></TabsTrigger>
-        <TabsTrigger value="paths">Attack paths <span>{paths?routes.length:'—'}</span></TabsTrigger>
+        <TabsTrigger value="links">Connections <span>{links.length}</span></TabsTrigger>
+        <TabsTrigger value="paths">Attack paths <span>{paths?routes.length+cloudCount:'—'}</span></TabsTrigger>
       </TabsList>
       <TabsContent value="actions">
         <h3><ShieldCheck size={19}/> Recommended actions</h3>
@@ -154,6 +166,13 @@ function Inspector({asset:a,graph,paths,failed,navigate,initial}:{asset:Asset;gr
         {finding && !findings.some(v=>v.id===finding) && <p>This finding is no longer listed.</p>}
       </TabsContent>
       <TabsContent value="links">
+        {cloud&&<div className="max-h-52 overflow-auto rounded-xl bg-ink-800 p-3 [overflow-wrap:anywhere]">
+          <h3>Cloud evidence</h3>
+          <small>{cloud.source} · {fmtDateTime(cloud.observed)}</small>
+          {cloud.exposure.map(d=><p key={d} className="text-warn">{d}</p>)}
+          {cloud.grants.map(d=><p key={d}>{d}</p>)}
+          {!!cloud.unresolved&&<p>{cloud.unresolved} unresolved references</p>}
+        </div>}
         <h3>Direct connections</h3>
         <label className="asset-search"><Search size={17}/><input type="search" aria-label="Search connections" placeholder="Search name, IP or relationship" value={query} onChange={e=>{setQuery(e.target.value);setLimit(20)}}/></label>
         {connections.slice(0,limit).map(d=><button className="asset-connection" key={d.id} onClick={()=>navigate(d.other,tab,selected,query)} disabled={d.other===a.id}>
@@ -164,6 +183,7 @@ function Inspector({asset:a,graph,paths,failed,navigate,initial}:{asset:Asset;gr
         {!connections.length && <p>{query?'No matching connections.':'No connections recorded.'}</p>}
       </TabsContent>
       <TabsContent value="paths">
+        {graph&&<CloudEvidence pathsOnly data={graph} asset={a.id} onSelect={id=>navigate(id,tab,selected,query)}/>}
         <h3>Predicted attack paths</h3>
         {!paths?<p>{pending}</p>:!route?<p>This asset does not appear in the current ranked paths.</p>:<>
           <div className="asset-sources">{routes.map(p=><button aria-pressed={route===p} key={routeKey(p)} onClick={()=>setSelected(routeKey(p))}>

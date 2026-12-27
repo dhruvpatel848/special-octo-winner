@@ -1,3 +1,5 @@
+import { CloudEvidence } from '@/components/CloudEvidence'
+import { AccessReview } from '@/components/Diagnostics'
 import { DependencyView } from '@/components/DependencyView'
 import { usePermissions } from '@/lib/session'
 import { RefreshCw, Share2 } from 'lucide-react'
@@ -9,6 +11,16 @@ import { PageHeader } from '@/components/ui/misc'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, useApi } from '@/lib/api'
 import { cn } from '@/lib/utils'
+
+function AccessLogs(){
+  const {data,error,reload}=useApi('/api/cloud/access-observations',['settings','reset'],300)
+  React.useEffect(()=>{
+    const timer=window.setInterval(()=>void reload(),60000)
+    return ()=>window.clearInterval(timer)
+  },[reload])
+  if(error)return <p role="alert">Access evidence unavailable. <button className="underline" onClick={()=>reload()}>Retry</button></p>
+  return data?<AccessReview sources={data}/>:<p>Loading access observations…</p>
+}
 
 export default function Graph() {
   const { data, error, reload } = useApi('/api/graph', ['graph', 'reset', 'service'], 2500)
@@ -43,10 +55,12 @@ export default function Graph() {
 
       <Tabs defaultValue="connections">
         <div className="flex flex-wrap items-center justify-between gap-2">
-        <TabsList className="max-sm:[&>button]:px-2 max-sm:[&>button]:text-xs">
+        <TabsList className="h-auto flex-wrap max-sm:[&>button]:px-2 max-sm:[&>button]:text-xs">
           <TabsTrigger value="connections">Connections</TabsTrigger>
           <TabsTrigger value="topology">Full graph</TabsTrigger>
-          <TabsTrigger value="attack_ci">Attack paths{ap && " ("+ap.paths.length+")"}</TabsTrigger>
+          <TabsTrigger value="cloud">Cloud</TabsTrigger>
+          <TabsTrigger value="logs">Access logs</TabsTrigger>
+          <TabsTrigger value="attack_ci">Attack paths{ap && " ("+(ap.paths.length+(data?.cloud_paths?.length??0))+")"}</TabsTrigger>
         </TabsList>
         {production && <h1 className="text-sm text-ink-300"><span className="sr-only">Dependency graph </span>{data && data.nodes.length+' assets · '+data.edges.length+' relationships'}</h1>}
         </div>
@@ -59,7 +73,12 @@ export default function Graph() {
           {error && <p role="alert">Graph refresh failed. <button className="underline" onClick={()=>reload()}>Retry</button></p>}
           {data ? <FullGraph paths={ap?.paths} data={data} onSelect={setSel}/> : !error && <p>Loading graph…</p>}
         </TabsContent>
+        <TabsContent value="cloud">
+          {data&&!error?<CloudEvidence data={data} onSelect={setSel}/>:error?<button onClick={()=>reload()}>Retry cloud graph</button>:<p>Loading cloud relationships…</p>}
+        </TabsContent>
+        <TabsContent value="logs"><AccessLogs/></TabsContent>
         <TabsContent value="attack_ci">
+          {data&&!error&&<CloudEvidence data={data} onSelect={setSel} pathsOnly/>}
           {pathError && <p role="alert">Path refresh failed. <button className="underline" onClick={()=>reloadAp()}>Retry</button></p>}
           {ap ? <AttackRoutes data={ap} onSelect={setSel}/> : !pathError && <p>Loading paths…</p>}
         </TabsContent>

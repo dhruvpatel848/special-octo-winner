@@ -2,7 +2,10 @@
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
+from . import cloud_sources
+
 PROVIDERS = [
+    *cloud_sources.PROVIDERS,
     dict(id="servicenow", category="CMDB", label="ServiceNow", auth=["Bearer", "Basic"],
          hint="Instance URL. Grant Table API read access to named cmdb_ci records."),
     dict(id="netbox", category="CMDB", label="NetBox", auth=["Bearer", "Token"],
@@ -17,7 +20,7 @@ PROVIDERS = [
          hint="https://graph.microsoft.com · SecurityAlert.Read.All for Defender alerts."),
 ]
 
-_KINDS = {"servicenow": "ServiceNow", "netbox": "NetBox", "intune": "Intune",
+_KINDS = {**cloud_sources.KINDS,"servicenow": "ServiceNow", "netbox": "NetBox", "intune": "Intune",
           "elastic": "Elastic Security", "xsoar": "Cortex XSOAR", "defender": "Microsoft Defender"}
 _MAX_ROWS = 5000
 _MAX_PAGES = 60
@@ -56,6 +59,8 @@ def _graph_next(url, endpoint):
 
 
 def _page(provider, request, size, offset, index, cursor, since):
+    if provider in cloud_sources.KINDS:
+        return cloud_sources.page(provider,request,size,offset,cursor,since)
     if provider == "servicenow":
         rows = request("GET", "/api/now/table/cmdb_ci", params={
             "sysparm_fields": "sys_id,name,sys_class_name,ip_address,owned_by,os,manufacturer,model_id",
@@ -136,6 +141,9 @@ def fetch(provider: str, request, test: bool, since: datetime | None = None) -> 
                 raise TypeError
         except (TypeError, KeyError, AttributeError, IndexError):
             raise ValueError("Unexpected vendor response. Verify API URL, version and read permissions.") from None
+        if provider=="gcp_assets" and (test or not more):
+            from .cloud_graph import enrich_iam
+            enrich_iam(request, items+rows, test)
         if test:
             return _KINDS[provider], rows[:1]
         if len(items) + len(rows) > _MAX_ROWS:
@@ -143,6 +151,6 @@ def fetch(provider: str, request, test: bool, since: datetime | None = None) -> 
         items.extend(rows)
         if not more:
             return _KINDS[provider], items
-        if not rows:
+        if not rows and not cursor:
             raise ValueError("The API returned an incomplete page.")
     raise ValueError("API sync exceeds 5,000 records or 60 pages. Narrow the source scope.")

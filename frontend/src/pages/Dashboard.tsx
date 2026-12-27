@@ -1,15 +1,13 @@
 import { usePermissions } from '@/lib/session'
 import {
-  ArrowRight, Bot, CheckCircle2, Clock, Cloud, Crosshair, Download, Gauge, ArrowUpRight, Loader2,
-  Radar, RefreshCw, Sparkles, Trash2, Workflow, Zap,
+  ArrowRight, Bot, CheckCircle2, Crosshair, Download, Loader2,
+  Radar, RefreshCw, Sparkles, Trash2, Workflow, Zap, Gauge,
 } from 'lucide-react'
 import * as React from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AssetDrawer } from '@/components/AssetDrawer'
 import { LiveChart, type Series } from '@/components/charts/LiveChart'
-import {
-  IncidentTrendsSpline, SeverityAndTypePanel, SourceDistributionDonut, TopEntitiesCapsuleChart,
-} from '@/components/charts/SentinelVisuals'
+import { DiagnosticOverview, AccessReview } from '@/components/Diagnostics'
 import { SeverityBadge, StatusBadge } from '@/components/domain'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,7 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { api, downloadReport, useApi } from '@/lib/api'
 import { hydrateMetrics, useLive } from '@/lib/live'
 import { useMission } from '@/lib/mission'
-import { cn, fmtSecs } from '@/lib/utils'
+import { cn } from '@/lib/utils'
 
 const CPU: Series[] = [{ key: 'cpu', label: 'CPU' }]
 const MEM: Series[] = [{ key: 'mem', label: 'Memory' }]
@@ -39,12 +37,6 @@ const LIFECYCLE = [
 ]
 
 type DomainTab = 'overview' | 'endpoint' | 'cloud' | 'attack_ci' | 'agents'
-
-function fmtCompact(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`
-  return n.toLocaleString()
-}
 
 export default function Dashboard() {
   const {production,operate}=usePermissions()
@@ -110,20 +102,20 @@ export default function Dashboard() {
       <div className="flex flex-wrap items-center justify-between gap-4 pb-2">
         <div>
           <h1 className="text-3xl font-medium tracking-tight">Security <span className="text-white/55">diagnostics</span></h1>
-          <p className="mt-1 text-sm text-ink-300">{k.assets_total} assets · {k.gcp_assets} on Google Cloud</p>
+          <p className="mt-1 text-sm text-ink-300">{k.assets_total} assets · Updated {new Date(d.snapshot_at + (d.snapshot_at.endsWith("Z")?"":"Z")).toLocaleTimeString()}</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {([
             ['overview', 'Overview'],
             ['endpoint', 'Endpoint Security'],
-            ['cloud', 'Google Cloud'],
+            ['cloud', 'Cloud access'],
             ['attack_ci', 'Attack paths'],
             ['agents', 'Adaptive Agents'],
           ] as [DomainTab, string][]).map(([id, label]) => (
             <button
               key={id}
               type="button"
-              onClick={() => setTab(id)}
+              aria-pressed={tab===id} onClick={() => setTab(id)}
               className={cn(
                 'cursor-pointer rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-all',
                 tab === id
@@ -193,188 +185,14 @@ export default function Dashboard() {
       </div>
 
       )}
-      {/*Row 1: 6 Executive Sentinel KPI Cards */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-6">
-        <SentinelKpi
-          title="Telemetry events"
-          sub="Collected records"
-          value={fmtCompact(k.telemetry_events)}
-          delta={`${k.assets_total} assets`}
-          onClick={() => nav('/assets')}
-        />
-        <SentinelKpi
-          title="Active findings"
-          sub="Open records"
-          value={k.active_incidents.toLocaleString()}
-          delta={`${k.critical_high} crit/high`}
-          onClick={() => nav('/threats')}
-        />
-        {/* Split Assigned/Managed vs Unassigned/Shadow Card matching reference */}
-        <button
-          onClick={() => nav('/assets')}
-          className="min-w-0 cursor-pointer rounded-[18px] bg-white/5 px-4 py-4 text-left transition-colors hover:bg-white/10"
-        >
-          <div className="text-[13px] font-semibold text-ink-200">Asset management</div>
-          <div className="mt-2 grid grid-cols-2 items-end divide-x divide-ink-700/80">
-            <div className="pr-2">
-              <div className="text-[10px] font-semibold text-ok">Managed</div>
-              <div className="mt-0.5 text-2xl font-semibold text-ink-100 tabular-nums">{k.assigned_managed}</div>
-            </div>
-            <div className="pl-3">
-              <div className="text-[10px] font-semibold text-crit">Shadow / Gap</div>
-              <div className="mt-0.5 text-2xl font-semibold text-ink-100 tabular-nums">{k.unassigned_shadow}</div>
-            </div>
-          </div>
-        </button>
-        <SentinelKpi
-          title="Telemetry parsing"
-          sub="Parsed telemetry records"
-          value={k.telemetry_events ? `${Math.round(adap.telemetry_parse_coverage)}%` : "—"}
-          delta={`${adap.unparsed_events} unparsed`}
-          onClick={() => nav('/agents')}
-        />
-        {production ? <>
-          <SentinelKpi title="Pending approvals" sub="Awaiting review" value={String(k.pending_approvals)}
-            delta="Review →" onClick={()=>nav('/approvals')}/>
-          <SentinelKpi title="Open exposures" sub="Tracked findings" value={String(d.open_exposure_count)}
-            delta="Inspect →" onClick={()=>nav('/vulnerabilities')}/>
-        </>:<>
-        <SentinelKpi
-          title="Mean time to detect"
-          sub="Recent live missions"
-          value={k.mttd_s == null ? 'Unknown' : fmtSecs(k.mttd_s)}
-          delta={`${k.mttd_sample_count} measured`}
-          onClick={() => nav(production?'/evidence':'/mission')}
-        />
-        <SentinelKpi
-          title="Mean time to recover"
-          sub="Recent live missions"
-          value={k.mttr_s == null ? 'Unknown' : fmtSecs(k.mttr_s)}
-          delta={`${k.mttr_sample_count} measured`}
-          onClick={() => nav('/recovery')}
-        />
-        </>}
-      </div>
-
-      {/* Domain Quick-View Switcher when non-overview tab is clicked */}
-      {tab === 'cloud' && <CloudQuickView d={d} onSelect={setSelAsset} onSync={handleGcpSync} syncing={syncingGcp} />}
-      {tab === 'attack_ci' && <AttackCiQuickView ap={ap} onSelect={setSelAsset} onOpenGraph={() => nav('/graph')} />}
-      {tab === 'agents' && <AdaptiveAgentsQuickView adap={adap} onSynthesize={handleSynthesize} busy={synthesizing} onOpenAgents={() => nav('/agents')} />}
-
-      {/* Row 2: 3 Signature Sentinel Analytical Panels */}
-      {(tab === 'overview' || tab === 'endpoint') && (
-        <>
-          <div className="grid gap-4 xl:grid-cols-12">
-            {/* Left: Findings by Type & Severity + Active Donut */}
-            <Card className="xl:col-span-5 bg-[#171717] border-ink-750/90">
-              <CardBody className="p-4">
-                <SeverityAndTypePanel byType={d.by_type} bySeverity={d.by_severity} />
-              </CardBody>
-            </Card>
-
-            {/* Center: Investigations Table */}
-            <Card className="xl:col-span-4 bg-[#171717] border-ink-750/90 flex flex-col">
-              <CardHeader
-                title="Investigations"
-                subtitle="Recent alerts and active findings"
-                actions={<button className="text-[11px] text-accent hover:underline" onClick={() => nav('/threats')}>All →</button>}
-              />
-              <div className="divide-y divide-white/5 px-4 pb-3">
-                {d.investigation_table.slice(0,5).map((row: {id:string; kind:string; title:string; entity:string; severity:string; status:string})=>
-                  <button key={row.kind+row.id} className="flex w-full items-center gap-3 rounded-lg px-1 py-3 text-left hover:bg-white/5"
-                    onClick={()=>nav((row.kind==='finding'?'/vulnerabilities':'/threats')+'?id='+encodeURIComponent(row.id))}>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium" title={row.title}>{row.title}</span>
-                      <span className="mt-1 block truncate text-xs text-ink-400">{row.entity} · {row.status}</span>
-                    </span>
-                    <span className={'severity capitalize '+row.severity}>{row.severity}</span>
-                    <ArrowUpRight className="size-4 text-ink-400"/>
-                  </button>)}
-                {!d.investigation_table.length && <p className="py-6 text-ink-300">No recent records.</p>}
-              </div>
-            </Card>
-
-            <Card className="xl:col-span-3" data-testid="priority-exposures">
-              <CardHeader title="Exposure priorities" subtitle="Known exploits first, then CVSS score"
-                actions={<button className="text-sm text-accent hover:underline" onClick={()=>nav('/vulnerabilities')}>All {d.open_exposure_count} →</button>}/>
-              <CardBody className="grid gap-2 pt-1">
-                {d.priority_exposures?.map((item: {id:string; title:string; cvss:number; hostname:string; known_exploited:boolean})=>
-                  <button key={item.id} className="exposure-row" onClick={()=>nav('/vulnerabilities?id='+encodeURIComponent(item.id))}>
-                    <span className="exposure-score" data-urgent={item.known_exploited||item.cvss>=7}>
-                      <svg viewBox="0 0 44 44" aria-hidden><circle cx="22" cy="22" r="19" stroke="#383636"/>
-                        <circle cx="22" cy="22" r="19" pathLength="100" stroke="currentColor" strokeDasharray={item.cvss*10+' 100'}/>
-                      </svg>{item.cvss.toFixed(1)}
-                    </span>
-                    <span className="min-w-0"><strong className="line-clamp-2 text-sm font-medium">{item.title}</strong>
-                      <span className="mt-1 block truncate text-xs text-ink-300">{item.known_exploited?'Known exploit · ':''}{item.hostname}</span>
-                    </span>
-                    <ArrowUpRight className="size-4 text-ink-400"/>
-                  </button>)}
-                {d.open_exposure_count===0 && <p className="text-sm text-ink-300">No open exposure findings.</p>}
-              </CardBody>
-            </Card>
-          </div>
-
-          {/* Row 3: 4 Signature Bottom Sentinel Panels */}
-          <div className="grid gap-4 xl:grid-cols-12">
-            {/* Col 1: Top 10 Entities by Risk Score */}
-            <Card className="xl:col-span-3 bg-[#171717] border-ink-750/90">
-              <CardHeader title="Assets by risk" subtitle="Select an asset to inspect it" />
-              <CardBody className="px-3.5 pb-3.5 pt-2">
-                <TopEntitiesCapsuleChart entities={d.top_entities} onSelect={setSelAsset} />
-              </CardBody>
-            </Card>
-
-            {/* Col 2: Distribution by Source Shield Donut */}
-            <Card className="xl:col-span-3 bg-[#171717] border-ink-750/90">
-              <CardHeader title="Source distribution" subtitle="Assets and telemetry records" />
-              <CardBody className="px-3.5 pb-3.5 pt-2">
-                <SourceDistributionDonut
-                  cloudPct={d.source_distribution.cloud_pct}
-                  endpointPct={d.source_distribution.endpoint_pct}
-                  identityPct={d.source_distribution.identity_pct}
-                />
-              </CardBody>
-            </Card>
-
-            {/* Col 3: Incident & Telemetry Trends Overtime */}
-            <Card className="xl:col-span-4 bg-[#171717] border-ink-750/90">
-              <CardHeader title="Recorded alerts" subtitle="Ten-minute buckets over the past hour" />
-              <CardBody className="px-3.5 pb-3.5 pt-2">
-                {d.trends.length ? <IncidentTrendsSpline trends={d.trends} /> : <p className="text-sm text-ink-400">No alerts recorded in this window.</p>}
-              </CardBody>
-            </Card>
-
-            {/* Col 4: 24/7 Autonomous Defense Guard Status Card */}
-            <Card className="xl:col-span-2 bg-[#171717] border-ink-750/90 flex flex-col justify-between">
-              <CardBody className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center">
-                <div className="relative grid size-14 place-items-center rounded-full bg-[#292525] border border-accent/40 shadow-[0_0_24px_rgba(139,92,246,0.28)]">
-                  <Clock className="size-6 text-accent" />
-                  {hostLive?.monitor?.running && <span className="absolute right-0.5 top-0.5 size-2.5 rounded-full bg-ok" />}
-                </div>
-                <div>
-                  <div className="text-[13.5px] font-bold text-ink-100">Host monitoring</div>
-                  <div className="mt-0.5 text-[11px] text-ink-300">{hostLive?.monitor?.running?'Running':hostLive?'Stopped':'Unavailable'}</div>
-                  <div className="mt-0.5 font-mono text-[11px] font-semibold text-accent">
-                    Scan every {adap.scan_cadence_s}s
-                  </div>
-                </div>
-                {!production && hostLive?.monitor && (
-                  <MonitorToggle mon={hostLive.monitor} onReload={reload} />
-                )}
-                {!production && <Button size="sm" variant="outline" className="w-full text-[11px]" disabled={synthesizing} onClick={handleSynthesize}>
-                  <Sparkles className="size-3.5 text-accent" />
-                  {synthesizing ? 'Synthesizing…' : 'Evolve Specialist Agent'}
-                </Button>}
-              </CardBody>
-            </Card>
-          </div>
-        </>
-      )}
-
-      {/* Live Host Telemetry + Adversary Attack Lab + Attack CI Summary Strip */}
-      {hostLive && (
-        <div className={production?"grid gap-4":"grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_420px]"}>
+      {tab==='overview'&&<DiagnosticOverview data={d} select={setSelAsset} access={()=>setTab('cloud')} endpoint={()=>setTab('endpoint')}/>}
+      {tab==='cloud'&&<AccessReview sources={d.cloud_access}/>}
+      {tab==='attack_ci'&&<AttackCiQuickView ap={ap} onSelect={setSelAsset} onOpenGraph={()=>nav('/graph')}/>}
+      {tab==='agents'&&<AdaptiveAgentsQuickView adap={adap} onSynthesize={handleSynthesize} busy={synthesizing} onOpenAgents={()=>nav('/agents')}/>}
+      {tab==='endpoint'&&!hostLive&&<p className="rounded-xl bg-ink-900 p-6">Endpoint telemetry is unavailable. Check the host collector in Settings.</p>}
+      {tab==='endpoint'&&hostLive&&(
+        <div className="space-y-4">
+          {!production&&hostLive.monitor&&<MonitorToggle mon={hostLive.monitor} onReload={reload}/>}
           <div className="space-y-4 min-w-0">
             <Card className="bg-[#171717] border-ink-750/90">
               <CardHeader
@@ -395,30 +213,6 @@ export default function Dashboard() {
               </CardBody>
             </Card>
 
-            {/* Top Attack CI Path Preview */}
-            <Card className="bg-[#171717] border-ink-750/90">
-              <CardHeader
-                title="Attack Path Intelligence & Active CI Validation"
-                subtitle={`${ap.summary.paths_found} multi-hop paths mapped across GCP & Workspace · ${ap.summary.ci_exposed_count} CIs verified EXPOSED`}
-                icon={<Zap />}
-                actions={<Button size="sm" variant="ghost" onClick={() => nav('/graph')}>Open Attack Path Graph →</Button>}
-              />
-              <CardBody className="space-y-2.5">
-                {(ap.paths ?? []).slice(0, 3).map((p: any) => (
-                  <div key={p.id} className="rounded-lg border border-ink-750 bg-ink-900/60 px-3 py-2 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <SeverityBadge value={p.severity} />
-                        <span className="font-mono font-semibold text-ink-100">{p.id}</span>
-                        <span className="text-ink-300">{p.node_names.join(' → ')}</span>
-                      </div>
-                      <span className="font-mono text-accent">Risk {p.risk_score}/100</span>
-                    </div>
-                    <div className="mt-1 text-[11px] text-ink-400">Break chain: {p.recommended_break}</div>
-                  </div>
-                ))}
-              </CardBody>
-            </Card>
           </div>
 
           {!production && hostLive.emulation?.catalogue && <AttackLab hostLive={hostLive} onChange={reload} />}
@@ -443,36 +237,6 @@ export default function Dashboard() {
   )
 }
 
-function SentinelKpi({
-  title,
-  sub,
-  value,
-  delta,
-  onClick,
-}: {
-  title: string
-  sub: string
-  value: string
-  delta: string
-  onClick?: () => void
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className="min-w-0 cursor-pointer rounded-[18px] bg-white/5 px-4 py-4 text-left transition-colors hover:bg-white/10"
-    >
-      <div className="text-sm font-medium leading-snug text-ink-200">{title}</div>
-      <div className="text-[10px] text-ink-400">{sub}</div>
-      <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
-        <span className="text-2xl font-semibold tracking-tight text-ink-100 tabular-nums">{value}</span>
-        <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold">
-          <span className="text-ink-400">{delta}</span>
-        </span>
-      </div>
-    </button>
-  )
-}
-
 function MonitorToggle({ mon, onReload }: { mon: any; onReload: () => void }) {
   const [busy, setBusy] = React.useState(false)
   return (
@@ -493,51 +257,6 @@ function MonitorToggle({ mon, onReload }: { mon: any; onReload: () => void }) {
         }}
       />
     </label>
-  )
-}
-
-function CloudQuickView({ d, onSelect, onSync, syncing }: { d: any; onSelect: (id: string) => void; onSync: () => void; syncing: boolean }) {
-  const {operate}=usePermissions()
-  const cls = d.classification
-  return (
-    <Card className="border-accent/30 bg-[#171717]">
-      <CardHeader
-        title={`Google Cloud Asset Classification · ${d.gcp?.projects?.join(', ') || 'GCP'}`}
-        subtitle={`Read-only inventory (${d.kpis.gcp_assets} cloud CIs) classified across the 2×2 Governance Matrix`}
-        icon={<Cloud />}
-        actions={
-          operate && d.gcp?.enabled && <Button size="sm" variant="outline" disabled={syncing} onClick={onSync}>
-            <RefreshCw className={cn('size-3.5', syncing && 'animate-spin')} />Sync GCP Now
-          </Button>
-        }
-      />
-      <CardBody className="grid gap-3 md:grid-cols-4">
-        {[
-          { label: 'Known · Managed', val: cls.known_managed, tone: 'text-ok', desc: 'Team/owner labeled + Ops Agent' },
-          { label: 'Known · Unmanaged', val: cls.known_unmanaged, tone: 'text-warn', desc: 'Sanctioned app missing owner/agent' },
-          { label: 'Unknown · Shadow Auth', val: cls.unknown_authorized, tone: 'text-info', desc: 'Ad-hoc vm_add-gcloud sprawl' },
-          { label: 'Unknown · Unauthorized / Exposed', val: cls.unauthorized, tone: 'text-crit', desc: '0.0.0.0/0 exposed + Default SA' },
-        ].map((b) => (
-          <div key={b.label} className="rounded-lg border border-ink-750 bg-ink-900/60 p-3">
-            <div className="text-[11px] font-semibold text-ink-300">{b.label}</div>
-            <div className={cn('mt-1 text-2xl font-semibold', b.tone)}>{b.val}</div>
-            <div className="mt-0.5 text-[11px] text-ink-400">{b.desc}</div>
-          </div>
-        ))}
-        <div className="md:col-span-4 flex flex-wrap gap-2 pt-1">
-          {d.top_entities.slice(0, 6).map((e: any) => (
-            <button
-              key={e.id}
-              type="button"
-              onClick={() => onSelect(e.id)}
-              className="cursor-pointer rounded-md border border-ink-700 bg-ink-900 px-2.5 py-1 text-xs text-ink-200 hover:border-accent"
-            >
-              <span className="font-mono">{e.hostname}</span> · <span className="text-accent">Risk {e.risk_score}</span>
-            </button>
-          ))}
-        </div>
-      </CardBody>
-    </Card>
   )
 }
 

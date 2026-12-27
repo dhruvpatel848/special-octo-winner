@@ -11,6 +11,7 @@ cryptography==51.0.1
 networkx==3.7
 psutil==7.2.2
 # Read-only GCP discovery
+botocore==1.45.8
 google-auth==2.63.7
 requests==2.34.2
 # Agentic workflow

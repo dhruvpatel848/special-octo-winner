@@ -34,7 +34,12 @@ interface Connection {
 interface Catalog { providers: Provider[]; connections: Connection[] }
 interface Edit { provider: Provider; original?: Connection }
 
+const arm='https://management.azure.com/subscriptions/'
+const compute='https://compute.googleapis.com/compute/v1/projects/'
+const falconRegions=['https://api.crowdstrike.com','https://api.us-2.crowdstrike.com','https://api.eu-1.crowdstrike.com']
 function defaultUrl(provider: Provider) {
+  if(provider.id==='crowdstrike')return falconRegions[0]
+  if(['aws_logs','azure_logs','gcp_logs','aws_assets','azure_assets','gcp_assets','aws','azure','sentinel','gcp','scc','defendercloud','securityhub','guardduty'].includes(provider.id))return ''
   return provider.auth.includes('Microsoft OAuth') ? 'https://graph.microsoft.com' : ''
 }
 
@@ -52,8 +57,31 @@ function Editor({ catalog, edit, close }: {
   const [failure, setFailure] = useState('')
   const [notice, setNotice] = useState('')
   const microsoft = auth === 'Microsoft OAuth'
-  const userRequired = microsoft || auth === 'Basic'
-  const reuse = original && original.auth === auth && original.url === url.trim() && (original.username || '') === username.trim()
+  const credentialLabels:Record<string,string>={'Falcon OAuth':'Client ID','AWS Signature V4':'Access key ID','Service account':'Service account email','Basic':'Username'}
+  const userRequired = microsoft || !!credentialLabels[auth]
+  const [scope,setScope] = useState(()=>{
+    const segments=(original?.url??'').split('/')
+    return {detector:segments[4]??'',region:original?.url.split('.')[1]??'',subscription:segments[4]??'',group:original?.provider==='aws_logs'?segments[3]?.replaceAll('~','/')??'':segments[6]??'',workspace:segments[original?.provider==='azure_logs'?5:10]??'',project:segments[original?.provider==='gcp_logs'||original?.provider==='scc'||original?.provider==='gcp_assets'?5:6]??''}
+  })
+  function scopeField(key:keyof typeof scope,label:string,hint:string){
+    return <label className="grid min-w-0 gap-2">{label}
+      <Input required value={scope[key]} placeholder={hint} onChange={e=>setScope({...scope,[key]:e.target.value.trim()})}/>
+    </label>
+  }
+  const scoped=['aws_logs','azure_logs','gcp_logs','aws_assets','azure_assets','gcp_assets','aws','azure','sentinel','gcp','scc','defendercloud','securityhub','guardduty'].includes(provider.id)
+  const endpoint=provider.id==='aws_logs'?'https://logs.'+scope.region+'.amazonaws.com/'+scope.group.replaceAll('/','~'):
+    provider.id==='azure_logs'?'https://api.loganalytics.azure.com/v1/workspaces/'+scope.workspace:
+    provider.id==='gcp_logs'?'https://logging.googleapis.com/v2/projects/'+scope.project:
+    provider.id==='aws_assets'?'https://config.'+scope.region+'.amazonaws.com':
+    provider.id==='gcp_assets'?'https://cloudasset.googleapis.com/v1/projects/'+scope.project:
+    provider.id==='securityhub'?'https://securityhub.'+scope.region+'.amazonaws.com':
+    provider.id==='guardduty'?'https://guardduty.'+scope.region+'.amazonaws.com/detector/'+scope.detector:
+    provider.id==='scc'?'https://securitycenter.googleapis.com/v2/projects/'+scope.project:
+    provider.id==='aws'?'https://ec2.'+scope.region+'.amazonaws.com':
+    provider.id==='gcp'?compute+scope.project:
+    ['azure_assets','azure','defendercloud'].includes(provider.id)?arm+scope.subscription:
+    provider.id==='sentinel'?arm+scope.subscription+'/resourceGroups/'+scope.group+'/providers/Microsoft.OperationalInsights/workspaces/'+scope.workspace:url.trim()
+  const reuse = original && original.auth === auth && original.url === endpoint && (original.username || '') === username.trim()
 
   useEffect(() => {
     document.getElementById('settings-Connections')?.scrollIntoView({ block: 'start' })
@@ -70,11 +98,12 @@ function Editor({ catalog, edit, close }: {
     const fields = new FormData(form)
     const json = {
       id: original?.id, revision: original?.revision,
-      name: String(fields.get('name')).trim(), provider: provider.id, auth, url: url.trim(),
+      name: String(fields.get('name')).trim(), provider: provider.id, auth, url: endpoint,
       username: username.trim(), secret: fields.get('secret'), interval: Number(fields.get('interval')),
       enabled: fields.has('enabled'),
     }
     if (!json.name) return setFailure('Enter a connection name.')
+    if (!URL.canParse(json.url)) return setFailure('Enter a valid HTTPS base URL.')
     const address = new URL(json.url)
     if (address.protocol !== 'https:' || address.username || address.password || address.search || address.hash) {
       setFailure('Enter the HTTPS base URL without credentials, query parameters or fragments.')
@@ -104,6 +133,7 @@ function Editor({ catalog, edit, close }: {
             setProvider(next)
             setAuth(next.auth[0])
             setUrl(defaultUrl(next))
+            setScope({detector:'',region:'',subscription:'',group:'',workspace:'',project:''})
             setUsername('')
           }}>
             {[...new Set(catalog.map(p=>p.category))].map(category=>
@@ -114,26 +144,37 @@ function Editor({ catalog, edit, close }: {
         <label className="grid min-w-0 gap-2">Connection name
           <Input name="name" defaultValue={original?.name} required maxLength={56} autoComplete="off"/>
         </label>
-        <label className="grid min-w-0 gap-2 sm:col-span-2">API URL
+        {provider.id==='aws_logs'&&scopeField('group','Log group','/aws/vpc/flow-logs')}
+        {provider.id==='azure_logs'&&scopeField('workspace','Workspace ID','Log Analytics workspace GUID')}
+        {provider.id==='guardduty'&&scopeField('detector','Detector ID','32-character detector ID')}
+        {['aws_logs','aws_assets','aws','securityhub','guardduty'].includes(provider.id)&&scopeField('region','AWS region','us-east-1')}
+        {['gcp_logs','gcp_assets','gcp','scc'].includes(provider.id)&&scopeField('project','Project ID','my-project')}
+        {['azure_assets','azure','sentinel','defendercloud'].includes(provider.id)&&scopeField('subscription','Subscription ID','Subscription GUID')}
+        {provider.id==='sentinel'&&<>{scopeField('group','Resource group','Resource group name')}{scopeField('workspace','Workspace name','Log Analytics workspace')}</>}
+        {provider.id==='crowdstrike'?<label className="grid gap-2">Falcon region
+          <Select value={url} onChange={e=>setUrl(e.target.value)}>{falconRegions.map((host,i)=><option key={host} value={host}>{['US-1','US-2','EU-1'][i]}</option>)}</Select>
+        </label>:!scoped&&<label className="grid min-w-0 gap-2 sm:col-span-2">API URL
           <Input type="url" required value={url} onChange={e=>setUrl(e.target.value)} aria-describedby="source-hint"
             autoComplete="off" spellCheck={false} placeholder="https://"/>
-        </label>
+        </label>}
       </div>
-      <p id="source-hint" className="-mt-3 text-[13px] leading-relaxed text-ink-300">Use the HTTPS base URL without credentials or query parameters. {provider.hint}</p>
+      <p id="source-hint" className="-mt-3 text-[13px] leading-relaxed text-ink-300">{!scoped&&provider.id!=='crowdstrike'&&'Use the HTTPS base URL without credentials or query parameters. '}{provider.hint}</p>
       <div className={'grid gap-4 '+(userRequired?'lg:grid-cols-3':'sm:grid-cols-2')}>
         <label className="grid min-w-0 gap-2">Authentication
           <Select value={auth} onChange={e=>{setAuth(e.target.value);setUsername('')}}>
             {provider.auth.map(a=><option key={a}>{a}</option>)}
           </Select>
         </label>
-        {userRequired&&<label className="grid min-w-0 gap-2">{microsoft?'Tenant ID / Client ID':'Username'}
+        {userRequired&&<label className="grid min-w-0 gap-2">{microsoft?'Tenant ID / Client ID':credentialLabels[auth]}
           <Input required autoComplete="off" value={username} onChange={e=>setUsername(e.target.value)}
             placeholder={microsoft?'tenant-guid/client-guid':undefined}/>
         </label>}
-        <label className="grid min-w-0 gap-2">Credential
+        {auth==='Service account'?<label className="grid min-w-0 gap-2 sm:col-span-2 lg:col-span-3">PEM private key
+          <textarea name="secret" required={!reuse} rows={3} spellCheck={false} autoComplete="off" className="rounded-xl bg-ink-800 p-3 font-mono text-sm [-webkit-text-security:disc]" placeholder={reuse?'Leave blank to keep the saved key':'Paste only the PEM private key'}/>
+        </label>:<label className="grid min-w-0 gap-2">Credential
           <Input key={provider.id+':'+auth} name="secret" type="password" required={!reuse} autoComplete="new-password"
-            placeholder={reuse?'Leave blank to retain saved credential':microsoft?'Client secret':auth==='Basic'?'Password':'API key or token'}/>
-        </label>
+            placeholder={reuse?'Leave blank to retain saved credential':microsoft||auth==='Falcon OAuth'?'Client secret':auth==='AWS Signature V4'?'Secret access key':auth==='Basic'?'Password':'API key or token'}/>
+        </label>}
       </div>
       <p className="-mt-3 flex items-start gap-2 text-[13px] text-ink-300"><KeyRound className="mt-0.5 size-4 shrink-0"/>Use read-only credentials. Changing the URL, account or authentication method requires a new credential.</p>
       <div className="flex flex-wrap items-end gap-x-8 gap-y-2 border-t border-white/10 pt-4">
@@ -208,7 +249,7 @@ export function Connections() {
   }
 
   return <Card>
-    <CardHeader title="API connections" subtitle="Sync asset inventories and security alerts from read-only sources." icon={<Cable/>}
+    <CardHeader title="API connections" subtitle="Sync asset inventories, access logs and security alerts from read-only sources." icon={<Cable/>}
       actions={<>
         <Button variant="ghost" onClick={()=>{reset();void reload()}} disabled={!!busy} aria-label="Refresh connections"><RefreshCw/>Refresh</Button>
         <Button disabled={locked||!data?.providers.length} onClick={()=>open(data!.providers[0])}><Plus/>Add connection</Button>
@@ -222,7 +263,7 @@ export function Connections() {
         setEdit(undefined)
         if(saved){setNotice('Connection saved');void reload()}
       }}/>}
-      {data&&!data.connections.length&&!edit&&<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {data&&!data.connections.length&&!edit&&<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[...new Set(data.providers.map(p=>p.category))].map(category=>
           <section key={category} className="rounded-xl bg-ink-800/60 p-3">
             <h4 className="mb-1 flex items-center gap-2 px-2 py-1 font-semibold text-ink-200"><Database className="size-4 text-accent"/>{category}</h4>

@@ -101,14 +101,31 @@ def _first(values):
 def normalize(kind, payload):
     if not isinstance(payload, dict):
         raise ValueError
-    if FORMATS[kind] == STANDARD:
+    if kind != "Falcon direct" and FORMATS[kind] == STANDARD:
         return Incoming.model_validate(payload), {}
 
     evidence = {}
     confidence = None
     asset = None
     tactic = technique = ""
-    if kind == "Splunk":
+    if kind == "Falcon direct":
+        eid = payload.get("composite_id") or payload["id"]
+        if len(eid)>128:
+            eid = digest(eid)
+        title = payload.get("name") or payload.get("display_name") or payload["description"]
+        rule = payload.get("pattern_id") or title
+        severity = payload.get("severity_name")
+        if not severity:
+            severity = next(label for minimum,label in (
+                (80,"critical"),(60,"high"),(40,"medium"),(20,"low"),(0,"info")
+            ) if payload["severity"]>=minimum)
+        tactic = payload.get("tactic") or ""
+        technique = payload.get("technique_id") or ""
+        if payload.get("confidence") is not None:
+            confidence = payload["confidence"]/100
+        evidence["host"] = payload.get("_host")
+        evidence["product"] = payload.get("product")
+    elif kind == "Splunk":
         result = payload["result"]
         eid = result.get("event_id") or payload["sid"]
         rule = payload["search_name"]

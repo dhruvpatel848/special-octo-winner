@@ -17,7 +17,7 @@ import './threats.css'
 
 type Detection = {
   id:string; title:string; ts:string; severity:string; confidence:number; status:string
-  rule:string; asset_name?:string|null; asset_id:string|null; technique:string; tactic:string; source:string
+  affected_assets?:{id:string;name:string}[]; rule:string; asset_name?:string|null; asset_id:string|null; technique:string; tactic:string; source:string
   evidence:Record<string, unknown>
 }
 
@@ -60,9 +60,11 @@ function Details({item,alerts,inspect,select}:{item:Detection;alerts:Detection[]
     <div className="flex flex-wrap items-center gap-2"><SeverityBadge value={item.severity}/><StatusBadge value={item.status}/><span className="text-ink-300">{sourceLabel(item.source)}</span></div>
     <h2>{item.title}</h2>
     <time dateTime={item.ts}>{new Date(item.ts).toLocaleString()}</time>
-    {item.asset_id && <button className="det-asset" onClick={()=>inspect(item.asset_id!)}>
+    {item.affected_assets?.length ? item.affected_assets.map(asset=><button key={asset.id} className="det-asset" onClick={()=>inspect(asset.id)}>
+      <Monitor size={21}/><span><small>Affected cloud asset</small>{asset.name}</span><ChevronRight size={18}/>
+    </button>) : item.asset_id ? <button className="det-asset" onClick={()=>inspect(item.asset_id!)}>
       <Monitor size={21}/><span><small>Affected asset</small>{item.asset_name || item.asset_id}</span><ChevronRight size={18}/>
-    </button>}
+    </button> : item.evidence?.asset_match ? <p className="text-warn">{String(item.evidence.asset_match)} · Check the resource ID and inventory connection.</p> : null}
     <dl className="det-facts">
       <div><dt>Detection rule</dt><dd>{item.rule}</dd></div>
       <div><dt>Confidence</dt><dd><Confidence item={item}/></dd></div>
@@ -109,7 +111,7 @@ export default function Threats() {
   }
   const needle=q.trim().toLowerCase()
   const matches=all.filter(a=>groups[group].match(a) && (!sev||a.severity===sev) && (!st||a.status===st) &&
-    (!src||a.source===src) && (!needle || [a.title,a.id,a.source,sourceLabel(a.source),a.rule,a.asset_id,a.asset_name,a.tactic,a.technique,JSON.stringify(a.evidence)].join(' ').toLowerCase().includes(needle)))
+    (!src||a.source===src) && (!needle || [a.title,a.id,a.source,sourceLabel(a.source),a.rule,a.asset_id,a.asset_name,a.affected_assets?.map(x=>x.name).join(" "),a.tactic,a.technique,JSON.stringify(a.evidence)].join(' ').toLowerCase().includes(needle)))
   const rows=matches.filter(a=>bucket===null || slot(a)===bucket)
   const rank:Record<string,number>={critical:0,high:1,medium:2,low:3,info:4}
   if(sort==='Severity')rows.sort((a,b)=>(rank[a.severity]??5)-(rank[b.severity]??5))
@@ -246,7 +248,7 @@ export default function Threats() {
         {rows.slice(0,limit).map(a=><button key={a.id} className="det-row" onClick={()=>select(a.id)}>
           <span><SeverityBadge value={a.severity}/></span>
           <span className="det-title">{a.title}<small>{[a.rule,a.technique,sourceLabel(a.source)].filter(Boolean).join(' · ')}</small></span>
-          <span>{a.asset_name || a.asset_id || 'Unassigned'}</span>
+          <span>{a.asset_name || a.asset_id || String(a.evidence?.asset_match || 'Unassigned')}{(a.affected_assets?.length??0)>1?' +'+(a.affected_assets!.length-1):''}</span>
           <span><Confidence item={a}/></span>
           <span><StatusBadge value={a.status}/></span>
           <time dateTime={a.ts}>{fmtDateTime(a.ts)}</time>

@@ -110,3 +110,58 @@ The isolated browser check started with only a deployment administrator. The adm
 - The browser registered inventory and alert sources, imported a ServiceNow-format asset and submitted a Splunk-format event with its asset ID. Search, evidence inspection and the linked asset panel passed. The data came from isolated test senders. Customer tenants, polling and outbound SOAR execution were outside this validation.
 - The frontend build passed. The backend suite passed 139 tests with three skipped. The running workspace returned 401 for anonymous access to alerts and all three integration endpoints. See [inventory formats](INVENTORY_CONNECTIONS.md) and [alert formats](ALERT_SOURCES.md) for deployment contracts.
 
+
+## Direct API connections and scheduled observations
+
+**Release decision — observation only.** Administrators can test and schedule ServiceNow, NetBox, Intune, Elastic Security, Cortex XSOAR 6 and Microsoft Defender. The Settings interface uses direct HTTPS connections. Manual file import and JSON entry were removed. Previously enrolled machine senders remain compatible.
+
+The isolated browser workflow registered ServiceNow and Elastic connections, verified automatic first runs, paused them, repeated reads on demand and opened the linked asset from Detections. Tests covered OAuth token exchange and pagination using local test responses, redaction, duplicate prevention, role checks, stale edits and cancellation of an in-flight commit. The backend suite passed 148 tests with three skipped. The frontend built successfully. The local workspace returned 401 to anonymous requests for connections.
+
+No real tenant credentials were supplied. Validate access scopes, expected counts and schedule intervals against each customer's tenant before rollout. Sync limits and failure behavior appear in [deployment guidance](DEPLOYMENT.md#direct-inventory-and-alert-connections). No cloud policy deployment, playbook execution or host remediation was authorized by this gate.
+
+
+## Expanded API connection gate
+
+**Decision — keep enforcement off.** Added read-only Splunk fired alerts, Sentinel incidents, CrowdStrike Falcon alerts, Wazuh indexer alerts and AWS EC2, Azure VM and GCP Compute Engine inventory. Settings tests the credential before save, encrypts it and schedules reads without a restart. Cloud scopes are explicit and provider domains are constrained.
+
+The isolated browser run exercised all seven new connection forms plus ServiceNow and Elastic against local HTTPS fixtures. Tests covered initial automatic sync, pause, manual repeat, record counts, credential redaction, linked detection inspection and independent approval without remediation. The backend suite passed 167 tests with three skips. Production frontend build, dependency checks and local health checks passed.
+
+No customer tenants were contacted. Confirm each real provider's account permissions, TLS trust, expected counts and recurring delivery before customer rollout. AWS currently uses dedicated long-term IAM keys in commercial regions. Falcon supports US-1, US-2 and EU-1. See [inventory](INVENTORY_CONNECTIONS.md) and [alert](ALERT_SOURCES.md) guides for scope and credentials.
+
+## Cloud findings and asset correlation
+
+**Decision — observation only.** AWS Security Hub, GuardDuty, Microsoft Defender for Cloud and global project-level Google Security Command Center now use the existing read-only scheduled connection workflow. Resource-scoped matches appear in Detections, the asset drawer and Graph. Multi-resource findings retain one local alert. Ambiguous and missing resources do not trigger speculative links.
+
+The isolated browser run passed against local HTTPS fixtures for all four new connectors and nine existing connectors. It verified the automatic first run, manual repeat, matching when inventory arrived later, Graph counts and navigation to each finding and back to the asset. The backend suite recorded 174 passes and three skips. A subsequent focused run recorded 13 passes including the added native GCP collector match. The frontend production build passed. The running app rejected anonymous access to connections, alerts and graph.
+
+Live cloud credentials were not used. Validate TLS, permissions, coverage, regional scope and recurring delivery in each customer tenant before rollout. Correlation currently targets EC2 instances, Azure VMs and Google Compute Engine instances. See [provider setup](ALERT_SOURCES.md#cloud-security-findings). No enforcement gate changed.
+
+## Non-compute cloud discovery
+
+**Release decision — read-only validation.** Settings now supports AWS Config, Azure Resource Graph and Google Cloud Asset Inventory on independent schedules. Existing VM grants remain unchanged. See [coverage and permissions](INVENTORY_CONNECTIONS.md#non-compute-discovery). Live enforcement remains off.
+
+The backend suite passed 182 tests with three skipped. After adding numeric project normalization and its regression test, all 16 focused cloud tests passed. Tests covered 15 cloud and resource family combinations, repeated sync, ambiguous matches, scope isolation, pagination and partial Azure responses. The production frontend build passed. The isolated browser run verified 16 HTTPS connectors and linked S3, Azure SQL and Google Cloud firewall findings from Graph through Detections to the asset panel. The restarted backend passed its health check and rejected anonymous connector access.
+
+Customer rollout still requires authorized tenant credentials, comparison against provider inventory and a recurring sync in each scope. Coverage depends on recording, indexing, IAM visibility and exact finding identifiers. Pre-upgrade alerts without correlation keys require a fresh provider observation. No live tenant or enforcement action was exercised.
+
+## Cloud dependency and IAM review
+
+**Decision — read-only graph enabled. Live enforcement remains off.** Scheduled inventory now extracts configuration references, selected grants and exposure indicators across the three clouds. Graph and asset detail views display direct evidence and bounded potential paths. These observations remain separate from operational recovery and remediation decisions.
+
+The backend suite recorded 187 passes and three skips. After the IAM warning refinement, 48 focused tests passed. The production frontend built successfully. The isolated HTTPS browser run exercised 16 scheduled sources, verified role evidence, public ingress, dependency labels and navigation from a potential path to the linked asset, and passed the existing finding and approval workflows. The restarted API was healthy and rejected anonymous access to Graph, attack paths and connection settings.
+
+Tenant validation remains outstanding. Compare representative links against actual configuration and independent IAM and routing reviews before using them to make access decisions. See [cloud coverage and limits](INVENTORY_CONNECTIONS.md#cloud-relationships-and-access-review).
+
+## Diagnostics and cloud access observations
+
+**Live enforcement remains off.** The dashboard separates active investigations from recent alerts, shows the observation time and summarizes historical API and network decisions for each configured log source. CloudWatch Logs, Azure Monitor Logs and Google Cloud Logging use read-only queries. A successful sync replaces the one-hour snapshot. Failures preserve the prior snapshot and mark the source failed.
+
+The full backend suite passed 194 tests with three skipped. The production frontend build passed. An isolated browser test exercised 19 scheduled HTTPS integrations, rendered Diagnostics at desktop and mobile widths, checked the three provider summaries and verified Graph, Detections and the independent approval flow. The running application rejected anonymous requests for diagnostics data, Graph and connection settings.
+
+**Remaining limit.** These are aggregate observations from recorded events. They cannot establish effective IAM permissions, prove current network reachability or certify any attack path. Those outcomes remain unverified. Browser testing used local provider fixtures without customer credentials. See [log source setup](DEPLOYMENT.md#cloud-access-diagnostics).
+
+## Graph access evidence and test data cleanup
+
+Graph → Access logs now shows the same authenticated, source-level observations as Diagnostics, including timestamps and explanations. Cloud trails explicitly show unknown reachability and explain gaps in IAM visibility and unresolved references. No path is certified by aggregate logs. No active validation or enforcement was enabled.
+
+The full backend run passed 194 tests with three skipped. The production frontend built successfully. The isolated browser run passed across 19 provider fixtures, including access evidence and unknown-state explanations. Anonymous access to the new endpoint returned 401. The test database and screenshots now use disposable directories. After cleanup and rerun, zero test directories remained. No live customer credential or cloud tenant was used in validation.
