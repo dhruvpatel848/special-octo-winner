@@ -317,12 +317,14 @@ ENV_TABLES = [Asset, Dependency, BusinessService, TelemetryEvent, Vulnerability,
 
 
 def reset_database(full: bool) -> None:
-    if full:
-        Base.metadata.drop_all(engine)
-    else:
-        tables = [m.__table__ for m in ENV_TABLES]
-        Base.metadata.drop_all(engine, tables=tables)
-    Base.metadata.create_all(engine)
+    tables = None if full else [m.__table__ for m in ENV_TABLES]
+    with engine.begin() as connection:
+        # sqlite3's legacy mode does not start a transaction for DDL.
+        # Concurrent readers must never see a partially dropped schema.
+        if not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        Base.metadata.drop_all(connection, tables=tables)
+        Base.metadata.create_all(connection)
     if not full:
         with session_scope() as s:  # pending approvals of old missions can no longer be acted on
             s.query(Approval).filter(Approval.status == "pending").update({"status": "expired"})
