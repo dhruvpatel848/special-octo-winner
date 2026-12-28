@@ -733,3 +733,194 @@ def test_compute_writer_rejects_recreated_vm_even_at_same_policy_revision(comput
         compute.compute.instance_id = "1003"
         assert dispatch(client, compute, case).status_code == 503
         assert compute.compute.requests == []
+
+
+@pytest.fixture
+def google_api(rehearsal, monkeypatch, tmp_path):
+    """Exercise live routing and the real HTTP serialization without credentials or external IO."""
+    import httpx
+    from app import gcp_live
+
+    scope = rehearsal.scopes[0]
+    model = ComputeEmulator(scope)
+    model.policy["description"] = "aegis-live:scope-1:ready"
+    model.duplicate = False
+    model.unlabeled = False
+    model.redirect = False
+    policy, health = MonitoringEmitter("policy_read"), MonitoringEmitter("health_read")
+    accounts = {role: f"pilot-{role}@{scope['project']}.iam.gserviceaccount.com"
+                for role in ("writer", "policy", "health")}
+    start = int(rehearsal.now[0])
+    enrollment = {"scope": scope, "audience": "https://pilot-rehearsal.example", "project_number": "123456",
+                  "firewall": model.spec, "accounts": accounts, "window": [start, start + 180]}
+    path = tmp_path / "enroll.json"
+    path.write_text(json.dumps(enrollment))
+    monkeypatch.delenv("GCP_PILOT_REHEARSAL_SCOPES")
+    monkeypatch.setenv("GCP_PILOT_LIVE_FILE", str(path))
+    monkeypatch.setenv("GCP_PILOT_LIVE_PROJECT", scope["project"])
+
+    def credential(account, role):
+        assert account == accounts[role]
+        return SimpleNamespace(valid=True, token=role)
+
+    def handle(request):
+        url = request.url
+        assert url.scheme == "https"
+        role = request.headers["authorization"].split()[1]
+        params = parse_qs(url.query.decode())
+        args = (request.method, url.path, params, json.loads(request.content) if request.content else None)
+        if url.host == "cloudresourcemanager.googleapis.com":
+            assert role == "writer" and request.method == "GET" and url.path == "/v3/projects/123456"
+            return httpx.Response(200, json={"name": "projects/123456", "projectId": scope["project"],
+                "state": "ACTIVE", "labels": {} if model.unlabeled else {"emberwatch-sandbox": "true"}})
+        if url.host == "monitoring.googleapis.com":
+            assert role in ("policy", "health")
+            status, data = (policy if role == "policy" else health).handle(*args)
+        else:
+            assert url.host == "compute.googleapis.com"
+            if role == "policy":
+                status, data = model.verifier(*args)
+            else:
+                assert role == "writer"
+                if model.redirect:
+                    return httpx.Response(307, headers={"Location": "https://untrusted.invalid/"})
+                if url.path.endswith("/aggregated/instances"):
+                    instances = [model.instance()[1]]
+                    if model.duplicate:
+                        instances.append({**instances[0], "id": "12345"})
+                    return httpx.Response(200, json={"items": {"zones/us-central1-a": {"instances": instances}}})
+                status, data = model.writer(*args)
+        if not status:
+            raise httpx.ReadTimeout("lost response")
+        return httpx.Response(status, json=data)
+
+    client_type = httpx.Client
+    monkeypatch.setattr(gcp_live, "credentials", credential)
+    monkeypatch.setattr(gcp_live, "httpx", SimpleNamespace(
+        HTTPError=httpx.HTTPError, Client=lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw)))
+    return SimpleNamespace(compute=model, rehearsal=rehearsal, policy=policy, health=health,
+                           enrollment=enrollment, path=path)
+
+
+def live_claim(client, f):
+    r = f.rehearsal
+    case = compute_observe(client, f, open_case(client, r), route="primary", public=True, healthy=True)
+    assert case["mode"] == "live" and case["review"]["firewall"] == f.compute.spec
+    approval = {"kind": "approve", "revision": f.compute.revision}
+    action(client, r, case, "owner", approval, 409)
+    approval["confirm_project"] = case["project"]
+    action(client, r, case, "requester", approval, 403)
+    action(client, r, case, "owner", approval)
+    claim = {**approval, "kind": "claim"}
+    action(client, r, case, "writer", claim, 409)
+    action(client, r, case, "security", approval)
+    return action(client, r, case, "writer", claim)
+
+
+@pytest.mark.parametrize("unhealthy", [False, True])
+def test_live_google_transport_and_private_compensation(google_api, unhealthy):
+    f = google_api
+    r = f.rehearsal
+    with TestClient(pilot.app) as client:
+        case = live_claim(client, f)
+        case = dispatch(client, f, case).json()
+        assert case["status"] == "verifying"
+        r.advance(31)
+        case = compute_observe(client, f, case, route="primary", public=False, healthy=not unhealthy)
+        if unhealthy:
+            assert case["status"] == "rollback_available"
+            case = action(client, r, case, "writer", {"kind": "claim", "revision": f.compute.revision,
+                                                      "confirm_project": case["project"]})
+            case = dispatch(client, f, case).json()
+            assert case["status"] == "rollback_verifying"
+            r.advance(31)
+            case = compute_observe(client, f, case, route="fallback", public=False, healthy=True)
+        assert case["status"] == ("rolled_back" if unhealthy else "verified")
+        assert len(f.compute.requests) == 1 + unhealthy
+        assert f.compute.policy["rules"][0]["match"]["srcIpRanges"] == [
+            f.compute.spec["fallback_cidr" if unhealthy else "primary_cidr"]]
+        assert f.compute.policy["rules"][1:] == f.compute.spec["rules"][1:]
+        record = client.get("/v1/cases/" + case["id"], headers=r.headers("owner")).json()
+        assert sum(a["kind"] == "approve" for a in record["audit"]) == 2
+
+
+@pytest.mark.parametrize("failure", ["duplicate", "redirect", "stale", "expired", "stop", "unlabeled"])
+def test_live_dispatch_fails_closed(google_api, failure):
+    f = google_api
+    with TestClient(pilot.app) as client:
+        case = live_claim(client, f)
+        if failure == "stale":
+            f.compute.version += 1
+        elif failure == "expired":
+            f.rehearsal.advance(121)
+        elif failure == "stop":
+            response = client.post("/v1/stop", headers=f.rehearsal.headers("operator"))
+            assert response.json()["writer_fenced"]
+            assert f.compute.policy["description"].endswith(":stopped")
+        else:
+            setattr(f.compute, failure, True)
+        response = dispatch(client, f, case)
+        if failure == "stale":
+            assert response.json()["status"] == "held"
+        else:
+            assert response.status_code == (409 if failure in ("expired", "stop") else 503)
+        assert not any("rules" in change for change in f.compute.requests)
+
+
+def test_live_enrollment_cannot_be_rebound(google_api, monkeypatch):
+    f = google_api
+    with TestClient(pilot.app) as client:
+        open_case(client, f.rehearsal)
+    f.enrollment["firewall"]["port"] = 80
+    f.enrollment["firewall"]["rules"][0]["match"]["layer4Configs"][0]["ports"] = ["80"]
+    f.path.write_text(json.dumps(f.enrollment))
+    with pytest.raises(ValueError, match="rebound"), TestClient(pilot.app):
+        pass
+    monkeypatch.setenv("GCP_PILOT_LIVE_PROJECT", "wrong-project")
+    with pytest.raises(ValueError, match="project confirmation"), TestClient(pilot.app):
+        pass
+
+
+def test_live_preflight_read_only_and_window(google_api):
+    f = google_api
+    with TestClient(pilot.app) as client:
+        assert client.get("/v1/preflight", headers=f.rehearsal.headers("owner")).status_code == 403
+        headers = f.rehearsal.headers("operator")
+        assert client.get("/v1/preflight", headers=headers).json()["revision"] == f.compute.revision
+        f.compute.unlabeled = True
+        assert client.get("/v1/preflight", headers=headers).status_code == 503
+        f.compute.unlabeled = False
+        f.rehearsal.advance(181)
+
+        assert not client.get("/v1/preflight", headers=f.rehearsal.headers("operator")).json()["window_open"]
+        assert client.post("/v1/cases", headers=f.rehearsal.headers("requester")).status_code == 409
+        assert not f.compute.requests
+
+
+def test_live_concurrent_stop_and_restart(google_api):
+    f = google_api
+    with TestClient(pilot.app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        case = live_claim(client, f)
+        f.compute.pause_write = True
+        pending = pool.submit(dispatch, client, f, case)
+        try:
+            assert f.compute.dispatched.wait(4)
+            assert client.post("/v1/stop", headers=f.rehearsal.headers("operator")).json()["writer_fenced"]
+        finally:
+            f.compute.proceed.set()
+        assert pending.result(timeout=6).json()["status"] == "held"
+        assert len(f.compute.requests) == 1 and "rules" not in f.compute.requests[0]
+    with TestClient(pilot.app) as restarted:
+        assert restarted.get("/v1/preflight", headers=f.rehearsal.headers("operator")).status_code == 409
+
+
+def test_live_lost_response_read_only_reconciliation(google_api):
+    f = google_api
+    with TestClient(pilot.app) as client:
+        case = live_claim(client, f)
+        f.compute.drop_response = True
+        assert dispatch(client, f, case).status_code == 503
+    with TestClient(pilot.app) as restarted:
+        f.rehearsal.advance(11)
+        assert dispatch(restarted, f, case).json()["status"] == "verifying"
+        assert len(f.compute.requests) == 1

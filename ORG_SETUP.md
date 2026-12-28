@@ -11,3 +11,7 @@ This source distribution runs on one Docker host in observation mode. Your team 
 7. Before onboarding production data, rehearse [backup and recovery](DEPLOYMENT.md) on a separate host. Keep the original keys and volume together during upgrades.
 
 See [inventory connections](INVENTORY_CONNECTIONS.md) and [alert sources](ALERT_SOURCES.md). Do not distribute a configured installation, a database copy or the generated .env.
+
+## Optional GCP change control
+
+The separate [GCP firewall pilot](GCP_LIVE.md) can change one enrolled sandbox policy. It requires its own deployment, Google identities and independent evidence. It remains disabled in this installation and has not been validated against a live project.

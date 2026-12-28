@@ -121,3 +121,7 @@ In an authenticated production workspace, open Graph → choose an asset → Act
 The request records a snapshot of the proposal. The server rechecks the scope at submission and approval. If a proposal has changed, reject the old request and review the updated one. Peer counts are informational and can change between observations. Open Approval history on the asset to inspect the reviewed impact and audit entries. Approval records a decision only. It never applies a patch, changes a firewall, starts a mission or closes the finding.
 
 After building the frontend, run `node scripts/check-fix-review.mjs` from the frontend directory with Playwright Chromium installed. The test uses a temporary database and separate operator and reviewer sessions. Set TEST_PYTHON to the absolute backend Python interpreter path if it is outside backend/.venv.
+
+## Optional GCP change control
+
+The separate [GCP firewall pilot](GCP_LIVE.md) can change one enrolled sandbox policy. It requires its own deployment, Google identities and independent evidence. It remains disabled in this installation and has not been validated against a live project.

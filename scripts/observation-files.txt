@@ -1,6 +1,7 @@
 .env.example
 ALERT_SOURCES.md
 DEPLOYMENT.md
+GCP_LIVE.md
 INVENTORY_CONNECTIONS.md
 ORG_SETUP.md
 backend/Dockerfile
@@ -44,6 +45,7 @@ backend/app/feeds.py
 backend/app/fix_reviews.py
 backend/app/gcp_firewall_pipeline.py
 backend/app/gcp_fleet.py
+backend/app/gcp_live.py
 backend/app/gcp_pilot.py
 backend/app/gcp_pilot_io.py
 backend/app/graphsvc.py

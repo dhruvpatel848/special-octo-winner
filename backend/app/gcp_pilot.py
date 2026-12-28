@@ -1,4 +1,4 @@
-"""Scoped GCP change-control rehearsal. External cloud writes cannot be enabled here."""
+"""Dedicated GCP change control. Live enrollment is separate and opt-in."""
 from __future__ import annotations
 
 import json
@@ -88,6 +88,7 @@ class HealthRead(Evidence):
 class RevisionEvent(Model):
     kind: Literal["approve", "claim"]
     revision: Identifier
+    confirm_project: Identifier | None = None
 
 
 class Receipt(Model):
@@ -195,6 +196,16 @@ class Pilot:
         if db.execute("SELECT stopped FROM gcp_pilot_scope WHERE id = ?", (scope.id,)).fetchone()["stopped"]:
             deny("Scope is stopped")
 
+    def mode(self, scope):
+        integration = self.integrations.get(scope.id)
+        return getattr(integration[0], "mode", MODE) if integration else MODE
+
+    def check_window(self, scope, now):
+        if self.mode(scope) == "live":
+            start, end = self.integrations[scope.id][0].transport.window
+            if not start <= now < end:
+                deny("Outside enrolled change window")
+
     def start(self, scope):
         with self.storage.transaction() as db:
             self.check_running(db, scope)
@@ -203,8 +214,9 @@ class Pilot:
             if active:
                 deny("An existing case requires disposition")
             now = clock()
+            self.check_window(scope, now)
             case = {
-                "id": str(uuid4()), "mode": MODE, "status": "observing", "scope": scope.id,
+                "id": str(uuid4()), "mode": self.mode(scope), "status": "observing", "scope": scope.id,
                 "project": scope.project, "rule_id": scope.rule_id, "asset_id": scope.asset_id, "service": scope.service,
                 "writer_ref": scope.writer_ref, "policy_revision": scope.policy_revision, "authority_ref": scope.authority_ref,
                 "desired": {"public_admin": False, "private_route": scope.primary_route},
@@ -212,6 +224,10 @@ class Pilot:
                 "created_at": now, "phase_at": now, "challenge": str(uuid4()), "proofs": {}, "approvals": {},
                 "verification_source": "monitoring" if scope.id in self.integrations else "submitted_rehearsal",
             }
+            if case["mode"] == "live":
+                writer, policy, health = self.integrations[scope.id]
+                case["review"] = {**writer.review(), "policy_reader": policy.transport.account,
+                                  "health_reader": health.transport.account}
             db.execute("INSERT INTO gcp_pilot_case VALUES (?, ?, ?, ?, ?)",
                        (case["id"], scope.id, case["status"], now, json.dumps(case)))
             self.audit(db, scope, case["id"], "requester", "opened", case)
@@ -223,7 +239,7 @@ class Pilot:
                 SELECT id, created_at, status FROM gcp_pilot_case WHERE scope = ?
                 ORDER BY created_at DESC, id LIMIT 50
             """, (scope.id,)).fetchall()
-            return {"mode": MODE, "cases": [dict(row) for row in rows]}
+            return {"mode": self.mode(scope), "cases": [dict(row) for row in rows]}
 
     def get(self, scope, case_id, before):
         with self.storage.transaction(write=False) as db:
@@ -246,12 +262,14 @@ class Pilot:
         if scope.id in self.integrations:
             try:
                 generation = self.integrations[scope.id][0].fence(scope)
-            except io.Unavailable:
+            except (io.Unavailable, io.Conflict):
+                with self.storage.transaction() as db:
+                    self.audit(db, scope, None, "operator", "fence_unconfirmed", {})
                 deny("Local stop is recorded; writer fence has not been confirmed", 503)
             with self.storage.transaction() as db:
                 self.audit(db, scope, None, "operator", "writer_fenced", {"generation": generation})
-            return {"mode": MODE, "stopped": True, "writer_fenced": True}
-        return {"mode": MODE, "stopped": True}
+            return {"mode": self.mode(scope), "stopped": True, "writer_fenced": True}
+        return {"mode": self.mode(scope), "stopped": True}
 
     def observe(self, scope, case_id, role):
         integration = self.integrations.get(scope.id)
@@ -366,6 +384,11 @@ class Pilot:
 
     def authorize_or_claim(self, db, scope, case, role, event, now):
         self.check_running(db, scope)
+        self.check_window(scope, now)
+        if case["mode"] != self.mode(scope):
+            deny("Change mode mismatch")
+        if case["mode"] == "live" and event.confirm_project != scope.project:
+            deny("Explicit live project confirmation required")
         if now - case["created_at"] > CLAIM_MAX_AGE:
             deny("Pilot authorization window expired")
         pair = self.pair(case, now)
@@ -390,21 +413,26 @@ class Pilot:
                 case["status"] = "authorized"
             return
         if phase not in ("authorized", "rollback_available"):
-            deny("There is no authorized rehearsal change to claim")
+            deny("There is no authorized change to claim")
         if not rollback and case["approvals"] != {"security": event.revision, "owner": event.revision}:
             deny("Both approving roles must authorize the same revision")
         case["grant"] = {
-            "id": str(uuid4()), "mode": MODE, "operation": "rollback" if rollback else "correct",
+            "id": str(uuid4()), "mode": self.mode(scope), "operation": "rollback" if rollback else "correct",
             "expected_revision": event.revision, "rule_id": scope.rule_id,
             "expires_at": min(now + PROOF_MAX_AGE, case["created_at"] + CLAIM_MAX_AGE),
             "result": case["rollback"] if rollback else case["desired"],
         }
+        if case["mode"] == "live":
+            window_end = self.integrations[scope.id][0].transport.window[1]
+            case["grant"]["expires_at"] = min(window_end, case["grant"]["expires_at"],
+                                               *(p["observed_at"] + PROOF_MAX_AGE for p in pair))
+            case["grant"]["before_marker"] = "applied:" + case["effect_operation"] if rollback else "ready"
         case["status"] = "rolling_back" if rollback else "applying"
 
     @staticmethod
     def receipt(case, event, now):
         if case["status"] not in ("applying", "rolling_back"):
-            deny("No rehearsal operation is awaiting a receipt")
+            deny("No operation is awaiting a receipt")
         grant = case["grant"]
         if (str(event.grant_id) != grant["id"] or event.rule_id != grant["rule_id"]
                 or event.previous_revision != grant["expected_revision"]):
@@ -454,7 +482,25 @@ class Pilot:
 async def lifespan(app: FastAPI):
     config = os.getenv("GCP_PILOT_REHEARSAL_SCOPES")
     app.state.pilot = None
-    if config:
+    live_file = os.getenv("GCP_PILOT_LIVE_FILE")
+    project = os.getenv("GCP_PILOT_LIVE_PROJECT")
+    if live_file or project:
+        if (not live_file or not project or config or os.getenv("GCP_PILOT_REHEARSAL_IO")
+                or not (os.getenv("GCP_PILOT_DSN") or os.getenv("GCP_PILOT_STATE"))):
+            raise ValueError("Live pilot requires separate enrollment, project confirmation and durable state")
+        from .gcp_live import configure
+        data = json.loads(Path(live_file).read_text(encoding="utf-8-sig"))
+        scope = Scope.model_validate(data.pop("scope"))
+        audience = os.environ["GCP_PILOT_AUDIENCE"]
+        if not audience.startswith("https://") or audience != data.pop("audience"):
+            raise ValueError("Dedicated live audience required")
+        integration = configure(data, scope, project, clock, audience)
+        path = Path(os.getenv("GCP_PILOT_STATE") or "data/gcp-live.sqlite3")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        identities = {subject: (scope, role) for role, subject in scope.principals.items()}
+        app.state.pilot = (Pilot(Storage(path, os.getenv("GCP_PILOT_DSN")), [scope],
+                                 {scope.id: integration}), audience, identities)
+    elif config:
         scopes = [Scope.model_validate(item) for item in json.loads(config)]
         audience = os.environ["GCP_PILOT_AUDIENCE"]
         if not audience.strip() or not scopes or len(scopes) != len({scope.id for scope in scopes}):
@@ -471,7 +517,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="GCP pilot rehearsal", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="GCP firewall pilot", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")
@@ -484,7 +530,7 @@ async def no_cache(request, call_next):
 def principal(request: Request, auth: HTTPAuthorizationCredentials | None = Depends(bearer)):
     configured = request.app.state.pilot
     if configured is None:
-        deny("GCP pilot rehearsal is disabled", 404)
+        deny("GCP firewall pilot is disabled", 404)
     if auth is None or len(auth.credentials) > 4096 or not re.fullmatch(
         r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", auth.credentials,
     ):
@@ -508,6 +554,23 @@ def principal(request: Request, auth: HTTPAuthorizationCredentials | None = Depe
             or not re.fullmatch(r"[a-z0-9-]{1,63}@[a-z0-9-]{1,30}\.iam\.gserviceaccount\.com", str(claim.get("email")))):
         deny("A verified Google service identity is required", 403)
     return pilot, *identity
+
+
+@app.get("/v1/preflight")
+def preflight(auth=Depends(principal)):
+    pilot, scope, role = auth
+    if pilot.mode(scope) != "live" or role not in ("operator", "writer"):
+        deny("Live operator or writer required", 403)
+    writer = pilot.integrations[scope.id][0]
+    with pilot.storage.transaction(write=False) as db:
+        pilot.check_running(db, scope)
+    try:
+        revision = writer.preflight(scope)
+    except (io.Unavailable, io.Conflict):
+        deny("Verify project label, IAM, target exclusivity and reviewed policy", 503)
+    return {"mode": "live", "project": scope.project, "revision": revision,
+            "scope": scope.id, "review": writer.review(), "window_open":
+            writer.transport.window[0] <= clock() < writer.transport.window[1]}
 
 
 @app.post("/v1/cases", status_code=201)

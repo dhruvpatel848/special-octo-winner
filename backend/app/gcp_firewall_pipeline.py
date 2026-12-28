@@ -1,8 +1,9 @@
-"""Dedicated Compute Network Firewall Policy deployment over rehearsal transport."""
+"""Dedicated Compute Network Firewall Policy deployment with revision fencing."""
 from __future__ import annotations
 
 import ipaddress
 import re
+import time
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from types import SimpleNamespace
@@ -102,9 +103,12 @@ class FirewallWriter:
     def path(self, scope):
         return f"/compute/v1/projects/{scope.project}/global/firewallPolicies/{self.firewall.policy}"
 
-    @staticmethod
-    def prefix(scope):
-        return f"aegis-rehearsal:{scope.id}:"
+    @property
+    def mode(self):
+        return getattr(self.transport, "mode", "rehearsal")
+
+    def prefix(self, scope):
+        return f"aegis-{self.mode}:{scope.id}:"
 
     def read(self, scope):
         policy = self.transport.request("GET", self.path(scope))
@@ -127,15 +131,22 @@ class FirewallWriter:
                 return fingerprint, marker, cidr
         raise Unavailable("Policy rules differ from reviewed configuration")
 
-    def patch(self, scope, fingerprint, request_id, changes):
+    def patch(self, scope, fingerprint, request_id, changes, guard):
         operation = self.transport.request(
             "PATCH", self.path(scope), params={"requestId": request_id},
             json={"fingerprint": fingerprint, **changes},
+            **({"guard": guard} if self.mode == "live" else {}),
         )
         name = operation.get("name")
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", name):
             raise Unavailable("Invalid Compute operation name")
-        if operation.get("status") != "DONE":
+        for attempt in range(8):
+            if operation.get("status") == "DONE":
+                break
+            if operation.get("name") != name or operation.get("status") not in ("PENDING", "RUNNING"):
+                raise Unavailable("Unexpected Compute operation")
+            if attempt:
+                time.sleep(min(attempt, 3))
             operation = self.transport.request("GET", f"/compute/v1/projects/{scope.project}/global/operations/{name}")
         if (operation.get("name") != name or operation.get("clientOperationId") != request_id
                 or operation.get("targetId") != scope.rule_id or operation.get("status") != "DONE"
@@ -148,7 +159,7 @@ class FirewallWriter:
             "correct": (scope.primary_route, self.firewall.primary_cidr, "0.0.0.0/0"),
             "rollback": (scope.fallback_route, self.firewall.fallback_cidr, self.firewall.primary_cidr),
         }
-        if (operation not in permitted or grant["mode"] != "rehearsal" or grant["rule_id"] != scope.rule_id):
+        if (operation not in permitted or grant["mode"] != self.mode or grant["rule_id"] != scope.rule_id):
             raise Unavailable("Grant is outside the dedicated firewall policy")
         route, after, before = permitted[operation]
         if grant["result"] != {"public_admin": False, "private_route": route} or grant["result"]["public_admin"] is not False:
@@ -163,11 +174,15 @@ class FirewallWriter:
                 or not allow_dispatch() or now() >= grant["expires_at"]):
             raise Conflict("Policy is stopped, stale, expired or outside the approved before-state")
         verify_instance(self.transport, scope, self.firewall)
+        if self.mode == "live":
+            self.check_target(scope)
+            if marker != grant["before_marker"]:
+                raise Conflict("Provider marker differs from approved state")
         if not allow_dispatch() or now() >= grant["expires_at"]:
             raise Conflict("Authorization closed while rechecking the target")
         self.patch(scope, revision, grant["id"], {
             "description": self.prefix(scope) + expected, "rules": self.firewall.expected(after),
-        })
+        }, lambda: allow_dispatch() and now() < grant["expires_at"])
         updated, marker, source = self.read(scope)
         if updated == revision or marker != expected or source != after:
             raise Unavailable("Provider readback does not confirm the approved policy")
@@ -179,7 +194,7 @@ class FirewallWriter:
                 revision, marker, source = self.read(scope)
                 if marker == "stopped":
                     return revision
-                self.patch(scope, revision, str(uuid4()), {"description": self.prefix(scope) + "stopped"})
+                self.patch(scope, revision, str(uuid4()), {"description": self.prefix(scope) + "stopped"}, lambda: True)
                 current, marker, verified_source = self.read(scope)
                 if current != revision and marker == "stopped" and source == verified_source:
                     return current
@@ -206,11 +221,13 @@ class EffectiveFirewallReadback(MonitoringReadback):
                         f"https://www.googleapis.com/compute/v1/{policy_path}",
                         f"https://compute.googleapis.com/compute/v1/{policy_path}"}
         matches = [policy for policy in snapshot.get("firewallPolicys", [])
-                   if policy.get("type") == "NETWORK" and policy.get("shortName") == approved.policy
+                   if policy.get("type") == "NETWORK" and policy.get("shortName") in (None, "", approved.policy)
                    and policy.get("name") in policy_names]
         if len(matches) != 1:
             raise Unavailable("Dedicated firewall policy is not effective on the enrolled interface")
         revision, marker, cidr = FirewallWriter(self.transport, approved).read(scope)
+        if case["mode"] == "live" and not sample["operation"] and marker != "ready":
+            raise Unavailable("Enrolled policy is not ready")
         possible = {
             (True, case["desired"]["private_route"]): "0.0.0.0/0",
             (False, case["desired"]["private_route"]): approved.primary_cidr,

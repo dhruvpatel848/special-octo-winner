@@ -1,5 +1,7 @@
 # Emberwatch | Board decision and enterprise product review
 
+Current [GCP sandbox change-control assessment](#gcp-sandbox-change-control--28-december-2026-utc) and [deployment guide](GCP_LIVE.md).
+
 **27 December 2026 · Repository revision `073be38` · Decision for the next 12–24 months**
 
 **Approve a restricted, read-only design-partner program. Decline general availability as an autonomous defence platform, an EDR replacement or a SIEM of record. Keep live enforcement disabled.** Fund the first 90 days against evidence gates. No revenue, customer efficacy, compliance certification or service-level commitment is established by this review.
@@ -359,6 +361,23 @@ To repeat database tests, set \`PG_BIN\` to a PostgreSQL server binary directory
 ---
 
 # Historical release record
+
+## GCP sandbox change control · 28 December 2026 UTC
+
+**Release decision.** The [dedicated pilot service](GCP_LIVE.md) now has an opt-in Google API transport. The evidence supports isolated testing only. The standard installation remains read-only. No real project was enrolled, no GCP mutation was attempted, and the production enforcement gate remains closed. Earlier rehearsal-only transport descriptions below record the previous build.
+
+| Owner | Result and outstanding gate |
+| --- | --- |
+| CTO | A separate API binds the project ID and number, labeled sandbox, VM and NIC, exclusive target account, dedicated global network firewall policy, reviewed rule set, time window and service identities. Before deployment prove the live policy representation, operation receipts, fingerprint conflict handling and single-target inventory in an authorized project. |
+| CISO | Two distinct Google subjects approve the same case and revision. A separate writer claims the operation and confirms the project. The operator can stop locally and fence the provider. Verify IAM separation, deny metric writes to the runner, and capture independent Cloud Audit Logs before accepting live enforcement. |
+| COO | Verify the private fallback and out-of-band access before dispatch. Compensation requires failed primary health and a ready fallback, with a new claim against the owned revision. A stop cannot undo a previously accepted operation. Require a witnessed recovery and stop race. |
+| CPO | The case API exposes the proposed rules, approval subjects, evidence challenges and results. This workflow is operated through the pilot API. Dashboard sign-in conveys no infrastructure authority. |
+| CEO | No customer protection, availability or recovery outcome is claimed. Require the named sandbox owner, authorized window, evidence publishers and operator disposition before advancing. |
+
+**Test evidence.** All 258 backend tests passed locally including PostgreSQL. The 165-entry archive matched source. A Linux container built from that ZIP with external networking disabled passed 35 pilot tests. Its two database-dependent tests ran in the full suite. Intercepted HTTP requests exercised the live routing code with test identities and simulated provider replies. Coverage included read-only preflight, denial on target or revision drift, two-role authorization, successful correction, verified private fallback, lost-response reconciliation and a stop concurrent with a conditional write. Google credential issuance, live API compatibility, independent metric publication and real packet reachability remain unverified.
+
+**Candidate archive.** Emberwatch-observation.zip SHA-256 `4f92a4e0c3ff5585201c550df50cefcdac6ff315e84e479391b98781374a018d`. Enrollment, credentials, test fixtures and state are excluded.
+
 
 ## GCP pilot readiness and CXO review
 
