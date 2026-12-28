@@ -74,33 +74,34 @@ def is_admin() -> bool:
     return os.geteuid() == 0  # type: ignore[attr-defined]
 
 
-def user_writable_roots() -> list[str]:
-    roots = []
-    for var in ("TEMP", "TMP"):
-        if os.environ.get(var):
-            roots.append(os.environ[var])
+def user_writable_roots() -> list[Path]:
     home = Path.home()
-    roots += [str(home / "Downloads"), str(home / "AppData" / "Local" / "Temp"), r"C:\Users\Public", r"C:\Windows\Temp"]
-    out = []
-    for r in roots:
-        try:
-            p = str(Path(r).resolve()).lower()
-        except Exception:
-            p = r.lower()
-        if p not in out:
-            out.append(p)
-    return out
+    roots = [home / "Downloads"]
+    for var in ("TMPDIR", "TEMP", "TMP"):
+        if value := os.environ.get(var):
+            roots.append(Path(value))
+    if IS_WINDOWS:
+        roots.extend([home / "AppData" / "Local" / "Temp", Path(r"C:\Users\Public"), Path(r"C:\Windows\Temp")])
+    else:
+        roots.append(Path("/tmp"))
+    return roots
+
+
+def below_root(path: str, root: Path) -> bool:
+    candidate = Path(path.strip('"'))
+    if not candidate.is_absolute() or not root.is_absolute():
+        return False
+    try:
+        directory = root.resolve()
+        return directory != directory.parent and directory in candidate.resolve().parents
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def in_user_writable(path: str | None) -> bool:
     if not path:
         return False
-    p = path.lower().strip('"')
-    try:
-        p = str(Path(p).resolve()).lower()
-    except Exception:
-        pass
-    return any(p.startswith(r) for r in user_writable_roots())
+    return any(below_root(path, root) for root in user_writable_roots())
 
 
 def cmdline_paths(cmd: list[str]) -> list[str]:

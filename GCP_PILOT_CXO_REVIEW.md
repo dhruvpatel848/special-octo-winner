@@ -254,7 +254,7 @@ The following HTTPS drill extends this local result. External mail, identity and
 
 **Decision.** Approve the refreshed ZIP for single-host observation pilots. The incoming request assumed enforcement was already active. Production startup rejects host writes and the GCP writer supports rehearsals only. No enforcement target or rollback boundary was supplied. No customer infrastructure changes were made.
 
-Tested archive SHA-256 `1b75eb2e8827dcc45cab7185e7854230fbbe1803d1b68c3564ba4148fb1601c5`. All 163 entries matched their source files. The load generator, private keys, credentials, databases and test fixtures are excluded.
+Tested archive SHA-256 `feb174aa6852f5a84caeafe92b8a4de73ae4ee7873b0242be8d05c0341be78c8`. All 163 entries matched their source files. The load generator, private keys, credentials, databases and test fixtures are excluded.
 
 **Security.** Direct nginx TLS takes a customer certificate chain and key through a read-only mount. The launcher checks the key pair, HTTPS origin and port, and rejects non-loopback plaintext exposure. The isolated run used a temporary private CA with client-side trust and hostname verification, HSTS, secure HttpOnly host cookies, MFA enrollment, an authenticated WebSocket greeting and an anonymous access denial. A customer DNS name, certificate renewal and ingress remain site-specific checks. The existing local HTTP installation was kept separate.
 
@@ -262,11 +262,13 @@ Tested archive SHA-256 `1b75eb2e8827dcc45cab7185e7854230fbbe1803d1b68c3564ba4148
 
 | Clients | Pause per request | Elapsed | HTTP 200 / requests | Requests/s | p50 | p95 | p99 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 | 250 ms | 12.13 s | 175 / 175 | 14.42 | 14 ms | 61 ms | 172 ms |
-| 20 | 1 s | 25.96 s | 490 / 490 | 18.88 | 20 ms | 153 ms | 295 ms |
-| 50 | 2 s | 41.76 s | 1,000 / 1,000 | 23.95 | 20 ms | 283 ms | 461 ms |
+| 4 | 250 ms | 12.17 s | 177 / 177 | 14.54 | 13 ms | 46 ms | 173 ms |
+| 20 | 1 s | 25.98 s | 494 / 494 | 19.01 | 18 ms | 118 ms | 203 ms |
+| 50 | 2 s | 41.56 s | 1,000 / 1,000 | 24.06 | 14 ms | 236 ms | 408 ms |
 
-The first four-client run returned 23 responses at p95 5,328 ms. SQL aggregates replaced full table materialization, and authorized unrestricted reads reuse serialized lists until SQLite reports a commit. Restricted views continue to use their own projections. Joining findings directly to their asset names reduced the 50-client vulnerability p95 from 7,172 ms to 218 ms. Regression checks covered post-commit refresh, changes of scope and aggregate counts. All 244 backend and four deployment tests passed. The load project, volume and test keys were removed.
+**Cross-platform fixes.** The Linux runner exposed missing default temporary-directory handling. Resolved directory boundaries now exclude similarly named siblings and traversal outside a configured root. The Restart page handles disabled workloads and missing baseline evidence. Browser checks follow the current investigation queue to the matching record and distinguish the brand link from the 16 workspace destinations.
+
+The first four-client run returned 23 responses at p95 5,328 ms. SQL aggregates replaced full table materialization, and authorized unrestricted reads reuse serialized lists until SQLite reports a commit. Restricted views continue to use their own projections. Joining findings directly to their asset names reduced the 50-client vulnerability p95 from 7,172 ms to 231 ms. Regression checks covered post-commit refresh, changes of scope and aggregate counts. All 245 backend and four deployment tests passed locally. The three previously failing browser checks passed on rerun. The load project, volume and test keys were removed.
 
 **Browser regression.** The production frontend build and isolated browser suite passed. Scenarios covered OIDC, SCIM, permission changes, operator and approver separation, email recovery, scheduled connector sync and linked graph and detection views. External systems used local test services.
 

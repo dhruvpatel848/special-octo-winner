@@ -53,8 +53,7 @@ def evaluate(action: dict[str, Any], incident: dict[str, Any] | None = None) -> 
                                   f"{incident.get('independent_sources', 0)} sources)")
     if t == "quarantine_file" and "HP-005" in pols:
         path = action["target"]
-        www = str(workload.WWW.resolve()).lower()
-        if not (probe.in_user_writable(path) or path.lower().startswith(www)):
+        if not (probe.in_user_writable(path) or probe.below_root(path, workload.WWW)):
             esc("deny", "HP-005", "file is outside user-writable locations and the protected web root")
     if t == "remove_autorun" and "HP-006" in pols:
         if action["target"].upper().startswith("HKLM") and not probe.is_admin():

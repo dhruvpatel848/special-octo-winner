@@ -85,19 +85,23 @@ test('diagnostics prioritizes real findings without a geographic fallback',async
   const panel=page.getByTestId('priority-exposures')
   await expect(panel).toBeVisible()
   await expect(page.getByText(/Threat Heatmap|Mumbai, India/)).toHaveCount(0)
-  const {priority_exposures:items}=await (await page.request.get('/api/soc/executive')).json()
-  await expect(panel.locator('.exposure-row')).toHaveCount(items.length)
-  if(items.length){
-    await panel.locator('.exposure-row').first().click()
-    await expect(page.getByRole('dialog')).toContainText(items[0].title)
-  }
+  const {investigation_table:items}=await (await page.request.get('/api/soc/executive')).json()
+  const rows=panel.getByRole('link')
+  expect(items.length).toBeGreaterThan(0)
+  await expect(rows).toHaveCount(Math.min(items.length,6))
+  const item=items[0]
+  await expect(rows.first()).toContainText(item.title)
+  await expect(rows.first()).toHaveAttribute('href',(item.kind==='finding'?'/vulnerabilities':'/threats')+'?id='+encodeURIComponent(item.id))
+  await rows.first().click()
+  await expect(page.getByRole('dialog')).toContainText(item.title)
 })
 
 test('all workspaces are direct navigation destinations at laptop size', async ({page}) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto('/')
-  const links = page.getByRole('navigation').getByRole('link')
-  await expect(page.getByRole('navigation', {name:'Main'}).getByRole('link')).toHaveCount(9)
+  const links = page.getByRole('navigation').getByRole('link').filter({hasNotText:'Emberwatch'})
+  await expect(page.getByRole('link',{name:'Emberwatch home'})).toHaveAttribute('href','/')
+  await expect(page.getByRole('navigation', {name:'Main'}).getByRole('link')).toHaveCount(10)
   await expect(links).toHaveCount(16)
   await page.evaluate(() => document.fonts.ready)
   await expect(links.last()).toBeInViewport({ratio:1})

@@ -32,6 +32,18 @@ def test_user_writable_scope():
     assert not probe.in_user_writable(r"C:\Windows\System32\svchost.exe")
 
 
+def test_path_scope_respects_boundaries(tmp_path, monkeypatch):
+    root = tmp_path / "Temp"
+    monkeypatch.setattr(probe, "user_writable_roots", lambda: [root])
+    assert probe.in_user_writable(str(root / "child"))
+    assert not probe.in_user_writable(str(tmp_path / "TempOther" / "child"))
+    assert not probe.in_user_writable(str(root / ".." / "outside"))
+    assert not probe.in_user_writable(str(root))
+    assert not probe.in_user_writable("relative/file")
+    if os.name != "nt":
+        assert not probe.in_user_writable(str(tmp_path / "temp" / "child"))
+
+
 def test_never_kill_protected_or_platform(policies):
     lsass = next((p for p in probe.process_table().values() if p["name"].lower() == "lsass.exe"), None)
     if lsass:

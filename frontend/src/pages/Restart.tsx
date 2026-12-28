@@ -48,15 +48,15 @@ export default function Restart() {
         </Card>
         <Card>
           <CardHeader title="Operations Portal" subtitle="The protected workload on this machine" icon={<Server />}
-            actions={wl && <StatusBadge value={wl.health.up ? 'operational' : 'down'} />} />
+            actions={wl?.health && <StatusBadge value={wl.health.up ? 'operational' : 'down'} />} />
           <CardBody>
-            {wl ? <>
+            {wl?.health ? <>
               <KV k="URL" v={<a href={wl.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">{wl.url}<ExternalLink className="size-3" /></a>} />
               <KV k="PID" v={wl.health.pid ?? '—'} mono />
               <KV k="Content SHA-256" v={wl.health.content_sha256 ? wl.health.content_sha256.slice(0, 20) + '…' : '—'} mono />
-              <KV k="Matches baseline" v={wl.health.content_sha256 === wl.baseline.files['index.html'] ? <span className="text-ok">yes</span> : <span className="text-crit">no</span>} />
+              <KV k="Matches baseline" v={!wl.baseline?.files?.['index.html'] || !wl.health.content_sha256 ? 'Unknown' : wl.health.content_sha256 === wl.baseline.files['index.html'] ? <span className="text-ok">yes</span> : <span className="text-crit">no</span>} />
               <KV k="Account lockout" v={wl.config.lockout_threshold ? `after ${wl.config.lockout_threshold} failures` : <span className="text-warn">disabled</span>} />
-            </> : <Empty title="Loading…" />}
+            </> : <Empty title={wl?.enabled === false ? 'Protected workload disabled' : wl ? 'Health unavailable' : 'Loading…'} />}
           </CardBody>
         </Card>
       </div>
