@@ -33,9 +33,11 @@ class EventBus:
     async def _broadcast(self, msg: str) -> None:
         dead = []
         from .access import access
+        from .resource_access import resolve
         for ws, principal in list(self.clients.items()):
             try:
-                if principal is not None and await asyncio.to_thread(access.authenticate, ws) != principal:
+                if principal is not None and (await asyncio.to_thread(access.authenticate, ws) != principal
+                                              or await asyncio.to_thread(resolve,principal) is not None):
                     if ws in self.clients:
                         self.disconnect(ws)
                         await ws.close(code=1008)

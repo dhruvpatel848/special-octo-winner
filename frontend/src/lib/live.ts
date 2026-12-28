@@ -148,9 +148,13 @@ export function connectLive() {
       /* ignore malformed */
     }
   }
-  ws.onclose = () => {
+  ws.onclose = (event) => {
     update(() => ({ connected: false }))
     window.clearInterval(pingTimer)
+    if(event.code===1008){
+      window.dispatchEvent(new Event('aegis-expired'))
+      return
+    }
     const delay = Math.min(8000, 500 * 2 ** retry++)
     window.setTimeout(connectLive, delay)
   }

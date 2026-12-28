@@ -69,7 +69,9 @@ def check_login(db, provider, subject, role):
     user=db.query(Resource).filter_by(kind="Users",external=subject).first()
     oidc.require(user and user.attrs["active"])
     groups=db.query(Resource).join(Member,Member.group_id==Resource.id).filter(Member.user_id==user.id)
-    oidc.require(effective(provider,[g.attrs["displayName"] for g in groups])==role)
+    names={g.attrs["displayName"]:g.id for g in groups}
+    oidc.require(effective(provider,names)==role)
+    return names
 
 
 def revoke(db,subjects=None):

@@ -74,6 +74,8 @@ def restore(root, src, key):
         with closing(sqlite3.connect(Path(wd) / DB)) as db, db:
             if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='browser_sessions'").fetchone():
                 db.execute("DELETE FROM browser_sessions")
+            if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='oidc_memberships'").fetchone():
+                db.execute("DELETE FROM oidc_memberships")
             if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='oidc_grants'").fetchone():
                 db.execute("DELETE FROM oidc_grants")
             if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='scim_directory'").fetchone():

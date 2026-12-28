@@ -21,6 +21,27 @@ Open [Emberwatch](http://127.0.0.1:8080) on that host and choose **Activate acco
 
 For shared use, put a trusted HTTPS ingress on the same host in front of the loopback listener. Forward the original browser Origin, cookies and WebSocket upgrade headers. Set `AEGIS_ORIGIN` to the exact HTTPS browser origin without a trailing slash and rerun `up`. Use `AEGIS_PORT` to change the local port. Never expose plain HTTP to a network. Restrict ingress by identity and network and enforce authentication rate limits at the ingress. Keep the Docker host, logs, storage and destination allowlists under customer control.
 
+## Production HTTPS
+
+Use direct TLS or an existing trusted ingress. Configure the final origin **before** activating accounts and registering OIDC or SCIM endpoints. Use a dedicated DNS name, restrict the firewall to approved networks and apply sign-in rate limits at the edge.
+
+For direct TLS, create the DNS record for the deployment host. After `init`, install the certificate for that name at `tls/fullchain.pem` with the leaf first, followed by intermediates. Put its matching unencrypted PEM key at `tls/privkey.pem`. Keep the directory outside version control and archives. The operator and nginx container user need read access. On Linux check the image group with `docker compose run --rm --no-deps --entrypoint id frontend` after building. Give that mapped group directory traversal and file read access only, for example directory mode 0750 and file mode 0640 with the deployment operator as owner. Protect the original key in the organization's secret manager.
+
+Set these values in .env, replacing the example name and private host address.
+
+```dotenv
+AEGIS_TLS=on
+AEGIS_ORIGIN=https://soc.example.org
+AEGIS_BIND=10.0.0.10
+AEGIS_PORT=443
+```
+
+Run `python scripts/deploy.py check`, then `python scripts/deploy.py up`. Direct TLS accepts TLS 1.2 and 1.3 and sends a one-year HSTS policy. There is no HTTP redirect listener. The internal container readiness probe uses a separate loopback socket. Monitor the actual HTTPS endpoint from a trusted client with `curl --fail --show-error https://soc.example.org/readyz`. Expect JSON status `ready`. Use `--cacert` with your private CA bundle when appropriate. The launcher checks key matching. The external probe checks trust, validity and hostname. Verify the sign-in page and authenticated WebSocket through the same origin before opening access.
+
+Monitor certificate expiry. For renewal, replace both files, run `python scripts/deploy.py check`, then `docker compose exec -T frontend nginx -t` and `docker compose exec -T frontend nginx -s reload`. Verify the new certificate from a client. Restore the previous valid pair if verification fails.
+
+For an existing HTTPS ingress, leave `AEGIS_TLS=off` and `AEGIS_BIND=127.0.0.1`. Set AEGIS_ORIGIN to the public HTTPS origin and forward to the local AEGIS_PORT as described above. Never publish the backend port.
+
 ## Password recovery and migration
 
 Sign in with email, password and a fresh authenticator code. A single-use backup code can replace the authenticator at sign-in. For **Forgot password**, enter either a saved backup code or a 15-minute email code plus a fresh authenticator code. Reset revokes existing sessions. Wait for the next authenticator code to sign in. Keep device and server clocks synchronized. Store administrator MFA recovery material separately. Losing both password and authenticator access for the sole administrator requires an offline recovery plan.

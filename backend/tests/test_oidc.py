@@ -115,7 +115,8 @@ def test_remap_and_secret_boundary(client,provider):
 
 def test_role_change_cannot_bypass_separation_of_duties(client,provider):
     from app.db import Asset, Approval, Vulnerability
-    state, sign_in, _, _ = provider
+    from app import resource_access
+    state, sign_in, admin, _ = provider
     headers={"Origin":"http://testserver"}
     asset="sso-review-target"
     with session_scope() as db:
@@ -124,6 +125,12 @@ def test_role_change_cannot_bypass_separation_of_duties(client,provider):
         db.add(Vulnerability(id=asset,asset_id=asset,title="Outdated service",cve="test",software="test",
                              installed_version="1",fixed_version="2",cvss=6,exploitability=0.5))
     try:
+        targets=client.get(resource_access.ADMIN,headers=admin).json()["targets"]
+        for revision,(group,view) in enumerate([("Blue","remediation"),("Audit","approvals")]):
+            target=next(key for key in targets if key.endswith(":"+group))
+            rule={name:([asset] if name==view else []) for name in resource_access.VIEWS}
+            assert client.post(resource_access.ADMIN,headers=admin,
+                               json=dict(revision=revision,target=target,views=rule)).status_code==200
         sign_in()
         source={"asset":asset,"source":"finding","ref":asset}
         preview=client.get("/api/fix-reviews/preview",params=source).json()
@@ -145,6 +152,7 @@ def test_role_change_cannot_bypass_separation_of_duties(client,provider):
             assert db.get(Vulnerability,asset).status=="open"
     finally:
         with session_scope() as db:
+            db.query(resource_access.Policy).delete()
             db.query(Approval).filter_by(asset_id=asset).delete()
             db.query(Vulnerability).filter_by(id=asset).delete()
             db.query(Asset).filter_by(id=asset).delete()

@@ -57,7 +57,9 @@ def test_bootstrap_fails_closed(monkeypatch):
 
 def test_sessions_and_ws(client, secure):
     assert client.get("/healthz").json() == {"status": "ok"}
-    for endpoint in ["/api/health", "/api/system", "/api/assets", "/api/command", "/api/audit", "/docs"]:
+    for endpoint in ["/api/health", "/api/system", "/api/assets", "/api/command", "/api/audit", "/docs",
+                     "/api/fix-reviews/workspace?action=approvals", "/api/fix-reviews/recommendations",
+                     "/api/approvals", "/api/integrations/resource-access"]:
         assert client.get(endpoint).status_code == 401
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect("/ws", headers=BROWSER):
@@ -184,7 +186,19 @@ def test_feed_boundary_and_delivery(client, secure):
     assert client.post(endpoint, headers={"Authorization":"Bearer "+rotated["token"]}, json=event).status_code == 401
 
 
-def test_asset_fix_review(client, secure):
+@pytest.fixture
+def assign_reviews():
+    from app.resource_access import Policy
+    def assign(ids):
+        with session_scope() as db:
+            db.merge(Policy(id=1,revision=1,rules={"user:operator":{"remediation":ids},
+                                                 "user:approver":{"approvals":ids}}))
+    yield assign
+    with session_scope() as db:
+        db.query(Policy).delete()
+
+
+def test_asset_fix_review(client, secure, assign_reviews):
     from app.db import Vulnerability
     from concurrent.futures import ThreadPoolExecutor
 
@@ -211,6 +225,7 @@ def test_asset_fix_review(client, secure):
     assert row["payload"]["expires_at"]
     with session_scope() as db:
         db.get(Approval,row["id"]).created_at = utcnow()-timedelta(hours=25)
+    assign_reviews([v.asset_id])
     expired = client.post("/api/approvals/"+row["id"],json={"decision":"approved"},headers=approver)
     assert expired.status_code==409 and "expired" in expired.text
     with session_scope() as db:
@@ -228,7 +243,8 @@ def test_asset_fix_review(client, secure):
     assert sorted(r.status_code for r in results) == [200,409]
     audit = client.get("/api/audit", params={"kind":"approval","q":row["id"]}, headers=admin).json()
     assert [x["agent"] for x in audit] == ["approver","admin"]
-    history = client.get(url, params={"asset":v.asset_id}, headers=operator).json()
+    assert client.get(url, params={"asset":v.asset_id}, headers=operator).json() == []
+    history = client.get(url, params={"asset":v.asset_id}, headers=approver).json()
     assert history[0]["status"] == "approved" and history[0]["decided_by"] == "approver"
     with session_scope() as db:
         assert db.get(Vulnerability,v.id).to_dict() == before
@@ -250,7 +266,7 @@ def review_path(client):
         analyze_attack_paths(fresh=True)
 
 
-def test_path_review_drift(client, secure, review_path):
+def test_path_review_drift(client, secure, review_path, assign_reviews):
     from app.db import Asset
     operator = {"Authorization":"Bearer "+secure["operator"]}
     approver = {"Authorization":"Bearer "+secure["approver"]}
@@ -259,6 +275,12 @@ def test_path_review_drift(client, secure, review_path):
     url = "/api/fix-reviews"
     plan = client.get(url+"/preview",params=source,headers=operator).json()
     assert plan["target"] == path["fix_target"]
+    assign_reviews([source["asset"]])
+    if len(set(path["nodes"])) > 1:
+        assert client.post(url,json={**source,"revision":plan["revision"]},headers=operator).status_code == 403
+        assert not any(r["ref"]==path["id"] for r in client.get(url+"/recommendations",headers=operator).json())
+    assign_reviews(path["nodes"])
+    assert any(r["ref"]==path["id"] for r in client.get(url+"/recommendations",headers=operator).json())
     row = client.post(url,json={**source,"revision":plan["revision"]},headers=operator).json()
     decision = "/api/approvals/"+row["id"]
     with session_scope() as db:

@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/misc'
 
 type Session = {
+  scope?:{revision:number;views:string[]}|null
   sso?:boolean
   passwords?:boolean
   production: boolean
@@ -23,7 +24,7 @@ export function usePermissions() {
     production,
     admin: !production || role==='admin',
     operate: !production || role==='admin' || role==='operator',
-    approve: !production || role==='admin' || role==='approver',
+    approve: !production || role==='admin',
   }
 }
 
@@ -48,9 +49,9 @@ export function SessionGate({children}:{children:ReactNode}) {
     const timer=setInterval(async()=>{
       try {
         const next=await api<Session>('/api/session',{cache:'no-store'})
-        if(!next.authenticated||next.principal!==session?.principal||next.role!==session?.role) expired()
+        if(!next.authenticated||next.principal!==session?.principal||next.role!==session?.role||next.scope?.revision!==session?.scope?.revision) expired()
       } catch { /* A failed refresh must not grant access or silently change roles. */ }
-    },30000)
+    },session.scope?5000:30000)
     return ()=>{clearInterval(timer);window.removeEventListener('aegis-expired',expired)}
   },[session])
   async function signOut(){

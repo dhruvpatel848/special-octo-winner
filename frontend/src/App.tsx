@@ -1,3 +1,4 @@
+import {ScopedWorkspace} from '@/pages/ScopedWorkspace'
 import * as React from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { SessionGate, useSession } from '@/lib/session'
@@ -46,8 +47,9 @@ export default function App() {
 
 function Workspace() {
   const location = useLocation()
-  const { production } = useSession()
-  React.useEffect(() => connectLive(), [])
+  const { production,scope } = useSession()
+  React.useEffect(() => scope ? undefined : connectLive(), [scope])
+  if(scope)return <ScopedWorkspace/>
   return (
     <>
       <MissionProvider>

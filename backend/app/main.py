@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func
+from sqlalchemy import case, func, select
 
 from . import llm, policy, reports
 from . import mailer, inventory_feeds, connections
@@ -31,12 +31,10 @@ from .db import (
 )
 from .defence.api import router as defence_router
 from .events import bus
-from . import fix_reviews, workspace_users, identity, oidc, scim
+from . import read_snapshot, fix_reviews, workspace_users, identity, oidc, scim, resource_access
 from .graphsvc import graph_payload
 from .runtime import RUNTIMES
 from .sandbox import sandbox
-from .scenarios import SCENARIOS
-from .seed import counts, seed_all
 from .workflow import get_manager
 
 LIVE = settings.data_source == "live"
@@ -73,6 +71,7 @@ def _counts() -> dict[str, int]:
     if LIVE:
         from .host import sync
         return sync.counts()
+    from .seed import counts
     return counts()
 
 
@@ -80,6 +79,7 @@ def _scenarios() -> dict[str, Any]:
     if LIVE:
         from .host.live_workflow import SCENARIO
         return SCENARIO
+    from .scenarios import SCENARIOS
     return SCENARIOS
 
 
@@ -126,6 +126,8 @@ async def lifespan(app: FastAPI):
             try:
                 yield
             finally:
+                await asyncio.to_thread(read_snapshot.assets.close)
+                await asyncio.to_thread(read_snapshot.alerts.close)
                 for worker in workers:
                     worker.cancel()
                 await asyncio.gather(*workers, return_exceptions=True)
@@ -133,6 +135,7 @@ async def lifespan(app: FastAPI):
     with session_scope() as s:
         empty = s.query(Asset).count() == 0
     if empty:
+        from .seed import seed_all
         await asyncio.to_thread(seed_all, True, True)
     else:
         await asyncio.to_thread(sandbox.start_all)
@@ -187,6 +190,14 @@ async def protect_local_app(request: Request, call_next):
     request.state.user = user
     request.state.principal = user.principal if user else None
     request.state.role = user.role if user else None
+    if access.production and user and path!="/api/session":
+        scope=await asyncio.to_thread(resource_access.resolve,user)
+        if scope is not None:
+            response=await asyncio.to_thread(resource_access.limited_response,scope,path,request.method)
+            if response is not None:
+                if response.status_code==403:
+                    await asyncio.to_thread(security_audit,user,request.method,"restricted","403",secrets.token_hex(16))
+                return response
     denied = authorize(request.method, path, user)
     request_id = secrets.token_hex(16)
     if denied:
@@ -250,24 +261,36 @@ def system() -> dict[str, Any]:
                 "policy_integrity": policy.integrity_check(), "settings": _effective_settings(), "scenarios": _scenarios(), "stages": STAGE_META,
                 "counts": _counts()}
     return {"mode": "synthetic", "llm": llm.provider_status(), "sandbox": sandbox.status(), "policy_integrity": policy.integrity_check(),
-            "settings": all_settings(), "scenarios": SCENARIOS, "counts": counts()}
+            "settings": all_settings(), "scenarios": _scenarios(), "counts": _counts()}
 
 
 @app.get("/api/overview")
 def overview() -> dict[str, Any]:
     with session_scope() as s:
-        assets = s.query(Asset).filter(Asset.known.is_(True)).all()
-        status_counts: dict[str, int] = {}
-        for a in assets:
-            status_counts[a.status] = status_counts.get(a.status, 0) + 1
-        vulns = s.query(Vulnerability).all()
-        alerts = s.query(Alert).all()
-        sev = {k: sum(1 for a in alerts if a.severity == k) for k in ("critical", "high", "medium", "low")}
+        known = s.query(Asset).filter(Asset.known.is_(True))
+        status_counts = dict(known.with_entities(Asset.status, func.count()).group_by(Asset.status).all())
+        by_env = dict(known.with_entities(Asset.environment, func.count()).group_by(Asset.environment).all())
+
+        def count_if(condition):
+            return func.count(case((condition, 1)))
+
+        unmanaged, critical = known.with_entities(
+            count_if(Asset.managed.is_(False)), count_if(Asset.criticality == "critical")).one()
+        alert_counts = s.query(func.count(Alert.id), count_if(Alert.status == "correlated"),
+                               count_if(Alert.status == "new"), *[
+                                   count_if(Alert.severity == severity)
+                                   for severity in ("critical", "high", "medium", "low")]).one()
+        vuln_counts = s.query(
+            func.count(Vulnerability.id), count_if(Vulnerability.status == "open"),
+            count_if(Vulnerability.status == "closed"),
+            count_if(Vulnerability.known_exploited.is_(True) & (Vulnerability.status == "open")),
+            count_if(Vulnerability.status == "mitigated"), count_if(Vulnerability.cvss >= 9),
+            count_if((Vulnerability.cvss >= 7) & (Vulnerability.cvss < 9)),
+            count_if((Vulnerability.cvss >= 4) & (Vulnerability.cvss < 7)),
+            count_if(Vulnerability.cvss < 4)).one()
+        severity_keys = ("critical", "high", "medium", "low")
         services = [b.to_dict() for b in s.query(BusinessService).all()]
         missions = [m.to_dict() for m in s.query(Mission).order_by(Mission.started_at.desc()).limit(8).all()]
-        by_env: dict[str, int] = {}
-        for a in assets:
-            by_env[a.environment] = by_env.get(a.environment, 0) + 1
         tele = s.query(TelemetryEvent.source, func.count()).group_by(TelemetryEvent.source).all()
         pending = s.query(Approval).filter(Approval.status == "pending").count()
         agents_active = s.query(AgentVersion).filter(AgentVersion.status == "active").count()
@@ -276,15 +299,12 @@ def overview() -> dict[str, Any]:
         m.pop("report", None)
     act = get_manager().active()
     return {
-        "assets": {"known": len(assets), "by_status": status_counts, "by_environment": by_env,
-                   "unmanaged": sum(1 for a in assets if not a.managed), "critical": sum(1 for a in assets if a.criticality == "critical")},
-        "vulnerabilities": {"total": len(vulns), "open": sum(1 for v in vulns if v.status == "open"),
-                            "closed": sum(1 for v in vulns if v.status == "closed"), "kev_open": sum(1 for v in vulns if v.known_exploited and v.status == "open"),
-                            "mitigated": sum(1 for v in vulns if v.status == "mitigated"),
-                            "by_severity": {"critical": sum(1 for v in vulns if v.cvss >= 9), "high": sum(1 for v in vulns if 7 <= v.cvss < 9),
-                                            "medium": sum(1 for v in vulns if 4 <= v.cvss < 7), "low": sum(1 for v in vulns if v.cvss < 4)}},
-        "alerts": {"total": len(alerts), "by_severity": sev, "correlated": sum(1 for a in alerts if a.status == "correlated"),
-                   "new": sum(1 for a in alerts if a.status == "new")},
+        "assets": {"known": sum(status_counts.values()), "by_status": status_counts, "by_environment": by_env,
+                   "unmanaged": unmanaged, "critical": critical},
+        "vulnerabilities": {**dict(zip(("total", "open", "closed", "kev_open", "mitigated"), vuln_counts)),
+                            "by_severity": dict(zip(severity_keys, vuln_counts[5:]))},
+        "alerts": {"total": alert_counts[0], "by_severity": dict(zip(severity_keys, alert_counts[3:])),
+                   "correlated": alert_counts[1], "new": alert_counts[2]},
         "services": services, "missions": missions, "active_mission": act.id if act else None,
         "telemetry_by_source": {k: v for k, v in tele}, "pending_approvals": pending,
         "agents": {"active": agents_active, "generated": generated}, "coverage": coverage_metrics(),
@@ -293,7 +313,13 @@ def overview() -> dict[str, Any]:
 
 # ----------------------------------------------------------------------------- inventory & graph
 @app.get("/api/assets")
-def assets(include_unknown: bool = False) -> list[dict[str, Any]]:
+def assets(include_unknown: bool = False):
+    if access.production and not include_unknown:
+        return read_snapshot.assets.response(lambda: _asset_list(False))
+    return _asset_list(include_unknown)
+
+
+def _asset_list(include_unknown: bool) -> list[dict[str, Any]]:
     filters = [] if include_unknown else [Asset.known.is_(True)]
     out = rows(Asset, *filters, order=Asset.id)
     with session_scope() as s:
@@ -381,15 +407,27 @@ def observations(alert_id: str, before: int | None = None):
 
 
 @app.get("/api/alerts")
-def alerts() -> list[dict[str, Any]]:
+def alerts():
+    if access.production:
+        return read_snapshot.alerts.response(_alert_list)
+    return _alert_list()
+
+
+def _alert_list() -> list[dict[str, Any]]:
     with session_scope() as db:
-        query = db.query(Alert, Asset.hostname).outerjoin(Asset, Asset.id == Alert.asset_id)
+        query = select(Alert.__table__, Asset.hostname.label("asset_name")).outerjoin(
+            Asset, Asset.id == Alert.asset_id).order_by(Alert.ts.desc())
         links = {}
         for alert_id, aid, name in db.query(CloudLink.alert_id,CloudLink.asset_id,Asset.hostname).join(
                 Asset,Asset.id==CloudLink.asset_id):
             links.setdefault(alert_id,[]).append({"id":aid,"name":name})
-        return [{**row.to_dict(), "asset_name": hostname, "affected_assets":links.get(row.id,[])}
-                for row, hostname in query.order_by(Alert.ts.desc())]
+        result = []
+        for row in db.execute(query).mappings():
+            item = dict(row)
+            item["ts"] = item["ts"].isoformat() + "Z"
+            item["affected_assets"] = links.get(item["id"], [])
+            result.append(item)
+        return result
 
 
 def _vuln_runbook(v: dict[str, Any], hostname: str) -> tuple[str, str, bool]:
@@ -425,13 +463,13 @@ def _vuln_runbook(v: dict[str, Any], hostname: str) -> tuple[str, str, bool]:
 
 @app.get("/api/vulnerabilities")
 def vulnerabilities() -> list[dict[str, Any]]:
-    out = rows(Vulnerability, order=Vulnerability.cvss.desc())
     with session_scope() as s:
-        asset_names = {a.id: a.hostname for a in s.query(Asset).all()}
+        out = [{**v.to_dict(), "asset_hostname": hostname or v.asset_id}
+               for v, hostname in s.query(Vulnerability, Asset.hostname).outerjoin(
+                   Asset, Asset.id == Vulnerability.asset_id).order_by(Vulnerability.cvss.desc())]
     for v in out:
-        hname = asset_names.get(v["asset_id"], v["asset_id"])
+        hname = v["asset_hostname"]
         domain, cmd, auto_ok = _vuln_runbook(v, hname)
-        v["asset_hostname"] = hname
         v["domain"] = domain
         v["runbook_cmd"] = cmd
         v["auto_fixable"] = auto_ok and v["status"] == "open" and (not LIVE or settings.legacy_host_writes)
@@ -710,8 +748,12 @@ def report(mission_id: str, format: str = "json", inline: bool = False):
 
 # ----------------------------------------------------------------------------- approvals & policies
 @app.get("/api/approvals")
-def approvals(status: str | None = None) -> list[dict[str, Any]]:
+def approvals(request: Request, status: str | None = None) -> list[dict[str, Any]]:
     with session_scope() as s:
+        user=getattr(request.state,"user",None)
+        scope=resource_access.resolve(user,s)
+        if scope is not None:
+            return fix_reviews.visible_reviews(s,user,scope,"approvals",status=status)
         query = s.query(Approval).order_by(Approval.created_at.desc())
         if status:
             return [a.to_dict() for a in query.filter(Approval.status == status)]
@@ -730,7 +772,9 @@ class Decision(BaseModel):
 async def decide(approval_id: str, body: Decision, request: Request) -> dict[str, Any]:
     try:
         if approval_id.startswith(fix_reviews.PREFIX):
-            return await asyncio.to_thread(fix_reviews.decide, approval_id, body.decision, getattr(request.state, "user", None), body.comment)
+            return await asyncio.to_thread(fix_reviews.decide, approval_id, body.decision, request, body.comment)
+        if access.production and request.state.role != "admin":
+            raise HTTPException(403,"Only assigned asset fix reviews are available.")
         actor = request.state.principal if access.production else ("legacy-local-operator" if LIVE else body.actor)
         return await asyncio.to_thread(get_manager().decide, approval_id, body.decision, actor, body.comment)
     except KeyError:
@@ -1128,6 +1172,7 @@ async def demo_reset(full: bool = True) -> dict[str, Any]:
         policy.set_baseline()
         bus.publish("reset", {"reason": "environment_reset", "full": full})
         return {"ok": True, "counts": _counts(), "sync": res}
+    from .seed import seed_all
     res = await asyncio.to_thread(seed_all, True, full)
     policy.set_baseline()
     bus.publish("reset", {"reason": "demo_reset", "full": full})
@@ -1301,6 +1346,9 @@ async def ws(websocket: WebSocket) -> None:
     if access.production and (not user or user.role in {"inventory", "ingest"} or (not websocket.headers.get("origin") and not websocket.headers.get("authorization"))):
         await websocket.close(code=1008)
         return
+    if await asyncio.to_thread(resource_access.resolve,user) is not None:
+        await websocket.close(code=1008)
+        return
     await bus.connect(websocket, user)
     try:
         await websocket.send_text(json.dumps({"topic": "hello", "data": {"llm": llm.provider_status()["active"],
@@ -1312,7 +1360,8 @@ async def ws(websocket: WebSocket) -> None:
                 msg = ""
             if websocket not in bus.clients:
                 break
-            if access.production and await asyncio.to_thread(access.authenticate, websocket) != user:
+            if access.production and (await asyncio.to_thread(access.authenticate, websocket) != user
+                                      or await asyncio.to_thread(resource_access.resolve,user) is not None):
                 await websocket.close(code=1008)
                 break
             if msg == "ping":
@@ -1332,6 +1381,7 @@ app.include_router(connections.router)
 app.include_router(inventory_feeds.router)
 app.include_router(oidc.router)
 app.include_router(scim.router)
+app.include_router(resource_access.router)
 app.include_router(fix_reviews.router)
 app.include_router(llm_router)
 app.include_router(defence_router)

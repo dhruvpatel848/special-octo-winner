@@ -8,3 +8,6 @@
 !sandbox/
 !sandbox/services/
 !sandbox/services/svc.py
+
+backend/app/seed.py
+backend/app/scenarios.py

@@ -64,7 +64,16 @@ services:
   frontend:
     <<: *service
     build: ./frontend
-    ports: ["127.0.0.1:${AEGIS_PORT:-8080}:8080"]
+    ports: ["${AEGIS_BIND:-127.0.0.1}:${AEGIS_PORT:-8080}:8080"]
+    environment:
+      AEGIS_TLS: ${AEGIS_TLS:-off}
+      AEGIS_BIND: ${AEGIS_BIND:-127.0.0.1}
+      AEGIS_ORIGIN: ${AEGIS_ORIGIN}
+    volumes:
+      - type: bind
+        source: ./tls
+        target: /run/ember-tls
+        read_only: true
     depends_on:
       backend:
         condition: service_healthy
@@ -72,7 +81,7 @@ services:
     mem_limit: 192m
     cpus: 0.5
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
       interval: 10s
       timeout: 5s
       retries: 5

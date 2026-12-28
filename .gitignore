@@ -16,3 +16,9 @@ scroll-world/
 
 /.env
 /*.aegis
+
+/release/
+/tls/
+*.pem
+*.key
+*.pfx

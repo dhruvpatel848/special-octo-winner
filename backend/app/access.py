@@ -6,7 +6,7 @@ import json
 import os
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
@@ -44,6 +44,8 @@ class User:
     principal: str
     role: str
     sha256: str
+    groups: tuple[str, ...] = field(default=(), kw_only=True)
+    directory_groups: tuple[str, ...] = field(default=(), kw_only=True)
 
     @property
     def fingerprint(self) -> str:
@@ -144,7 +146,10 @@ class Access:
                 from .oidc import validate_session
                 db.expunge(row)
                 db.rollback()
-                return validate_session(row)
+                review_write = request.scope.get("method") == "POST" and (
+                    request.url.path == "/api/fix-reviews" or request.url.path.startswith("/api/approvals/")
+                )
+                return validate_session(row, force=review_write)
             if self.passwords:
                 from .identity import authenticated_user
                 user = authenticated_user(db, row.principal)
@@ -230,7 +235,8 @@ def readyz():
 @router.get("/api/session")
 def session(request: Request):
     from .oidc import enabled
-    return {**profile(request.state.user), "sso": enabled()}
+    from .resource_access import describe, resolve
+    return {**profile(request.state.user), "sso": enabled(), "scope":describe(resolve(request.state.user))}
 
 
 @router.post("/api/session")

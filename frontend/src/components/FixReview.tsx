@@ -43,7 +43,7 @@ export function useFixHistory(asset:string){
 export function FixReview({asset,source,refId,expected,history,reload}:{
   asset:string;source:string;refId:string;expected:string;history:Approval[];reload:()=>void
 }){
-  const {production,operate}=usePermissions()
+  const {production,admin}=usePermissions()
   const [expanded,setExpanded]=useState(false)
   const [note,setNote]=useState('')
   const [busy,setBusy]=useState(false)
@@ -79,13 +79,13 @@ export function FixReview({asset,source,refId,expected,history,reload}:{
         !plan ? <p>Loading impact…</p> : <>
           <Impact plan={plan}/>
           {request ? <p role="status">{request.id} · {request.status} · Requested by {request.payload.requested_by}</p> :
-            operate ? <>
+            admin ? <>
               <label className="block text-sm">Note for the reviewer (optional)
                 <textarea className="mt-2 block w-full rounded-lg border border-ink-600 bg-ink-900 p-3" maxLength={1000} value={note} disabled={busy} onChange={e=>setNote(e.target.value)}/>
               </label>
               <Button disabled={busy} onClick={submit}><Send/>{busy?'Submitting…':'Send for approval'}</Button>
               <p>A different approver or administrator must decide within 24 hours.</p>
-            </> : <p>Only operators and administrators can submit a review.</p>}
+            </> : <p>Operators need a Remediation assignment in Settings to request a fix.</p>}
         </>}
       {problem && <p role="alert">{problem} <button onClick={()=>{setProblem('');refresh();reload()}}>Refresh review</button></p>}
     </div>}

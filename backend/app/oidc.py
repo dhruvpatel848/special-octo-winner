@@ -13,7 +13,7 @@ import jwt
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import JSON, text
+from sqlalchemy import JSON, ForeignKey, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from . import connection_http as http
@@ -45,6 +45,12 @@ class Grant(Base):
     role: Mapped[str]
     subject: Mapped[str]
     checked: Mapped[datetime]
+
+
+class Membership(Base):
+    __tablename__ = "oidc_memberships"
+    key: Mapped[str] = mapped_column(ForeignKey("oidc_grants.key",ondelete="CASCADE"),primary_key=True)
+    names: Mapped[list] = mapped_column(JSON)
 
 
 class Config(BaseModel):
@@ -270,7 +276,7 @@ def lookup(p,token,subject):
     roles={cfg["groups"][g] for g in groups if g in cfg["groups"]}
     require(len(roles)==1)
     principal="oidc:"+digest(json.dumps([cfg["issuer"],subject]))
-    return User(principal,roles.pop(),digest(token))
+    return User(principal,roles.pop(),digest(token),groups=tuple(sorted(set(groups).intersection(cfg["groups"]))))
 
 
 def complete(request):
@@ -297,12 +303,16 @@ def complete(request):
         latest=db.get(Provider,1)
         require(latest.active and latest.revision==revision)
         from .scim import check_login
-        check_login(db,latest,claims["sub"],user.role)
+        directory_groups=check_login(db,latest,claims["sub"],user.role)
+        if directory_groups is not None:
+            require(set(user.groups).intersection(directory_groups))
         previous=digest(request.cookies.get(access.cookie,""))
         db.query(BrowserSession).filter((BrowserSession.expires<=now)|(BrowserSession.digest==previous)).delete()
         db.query(Grant).filter(~Grant.key.in_(db.query(BrowserSession.digest))).delete(synchronize_session=False)
         db.add(Grant(key=digest(key),revision=revision,token=cipher().encrypt(token.encode()).decode(),
                      role=user.role,subject=claims["sub"],checked=now))
+        db.flush()
+        db.add(Membership(key=digest(key),names=list(user.groups)))
         db.add(BrowserSession(digest=digest(key),principal=user.principal,fingerprint=user.fingerprint,expires=expires))
         db.add(AuditEvent(kind="access",agent=user.principal,message="SSO sign-in",data={"role":user.role,"revision":revision}))
     bus.publish("settings",{"reason":"oidc"})
@@ -327,16 +337,19 @@ def callback(request:Request):
     return response
 
 
-def validate_session(row):
+def validate_session(row, *, force=False):
     with session_scope() as db:
         grant=db.get(Grant,row.digest)
-        if not grant:
+        membership=db.get(Membership,row.digest)
+        if not grant or not membership:
             return None
-    due=grant.checked+timedelta(seconds=CHECK_SECONDS)<=utcnow()
+    due=force or grant.checked+timedelta(seconds=CHECK_SECONDS)<=utcnow()
     try:
         p=current(grant.revision)
         token=cipher().decrypt(grant.token.encode()).decode()
-        user=lookup(p,token,grant.subject) if due else User(row.principal,grant.role,digest(token))
+        groups=tuple(membership.names)
+        user=lookup(p,token,grant.subject) if due else User(row.principal,grant.role,digest(token),groups=groups)
+        require(user.groups==groups)
         require(user.fingerprint==row.fingerprint and user.principal==row.principal)
     except Exception:
         with session_scope() as db:
@@ -351,6 +364,15 @@ def validate_session(row):
             db.query(Grant).filter_by(key=row.digest).update({"checked":utcnow()})
         session=db.get(BrowserSession,row.digest)
         if session and session.expires>utcnow():
+            from .scim import check_login
+            try:
+                names=check_login(db,p,grant.subject,user.role)
+            except ValueError:
+                return None
+            if names is not None:
+                return User(user.principal,user.role,user.sha256,
+                            groups=tuple(g for g in user.groups if g in names),
+                            directory_groups=tuple(sorted(names.values())))
             return user
     return None
 

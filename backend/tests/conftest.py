@@ -33,6 +33,10 @@ def pytest_sessionfinish(session, exitstatus):
     workflow = sys.modules.get("app.workflow")
     if workflow and workflow.manager is not None:
         workflow.manager.conn.close()
+    snapshots = sys.modules.get("app.read_snapshot")
+    if snapshots:
+        snapshots.assets.close()
+        snapshots.alerts.close()
     db = sys.modules.get("app.db")
     if db:
         db.engine.dispose()

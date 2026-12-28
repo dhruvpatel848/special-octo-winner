@@ -8,6 +8,7 @@
 !index.html
 !vite.config.ts
 !nginx.conf
+!start-nginx.sh
 **/.env*
 **/*.pem
 **/*.key

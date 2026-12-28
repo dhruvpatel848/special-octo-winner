@@ -26,7 +26,6 @@ from .db import AgentVersion, Approval, Mission, get_setting, session_scope, utc
 from .events import bus
 from .runtime import RUNTIMES, MissionCancelled, MissionRuntime
 from .sandbox import sandbox
-from .scenarios import SCENARIOS, inject
 
 
 def _require_live_writes(scenario: str) -> None:
@@ -84,6 +83,7 @@ def _node(stage: str, fn: Callable[[MissionRuntime, MissionState], dict[str, Any
 
 # ----------------------------------------------------------------------------- stage implementations
 def n_orchestrator(rt: MissionRuntime, st: MissionState) -> dict[str, Any]:
+    from .scenarios import SCENARIOS
     with session_scope() as s:
         agents = [{"name": a.name, "version": a.version, "kind": a.kind, "capabilities": a.capabilities}
                   for a in s.query(AgentVersion).filter(AgentVersion.status == "active").all()]
@@ -358,6 +358,7 @@ class MissionManager:
     def start(self, scenario: str, speed: float | None = None, trigger: dict[str, Any] | None = None) -> dict[str, Any]:
         if scenario.startswith("live"):
             return self._start_live(scenario, speed, trigger)
+        from .scenarios import SCENARIOS, inject
         from .seed import seed_all
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario {scenario}")

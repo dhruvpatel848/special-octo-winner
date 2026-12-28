@@ -1,4 +1,5 @@
 import io
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -15,6 +16,41 @@ import storage
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_installation_preflight(self):
+        backup = Fernet.generate_key().decode()
+        env = dict(EMBER_ADMIN_EMAIL="owner@example.org", AEGIS_ORIGIN="http://127.0.0.1:8080",
+                   AEGIS_INTEGRATION_KEY=Fernet.generate_key().decode(),
+                   AEGIS_ADMIN_TOKEN=Fernet.generate_key().decode().rstrip("="))
+        services = {"backend": {"environment": env},
+                    "maintenance": {"environment": {"AEGIS_BACKUP_KEY": backup}},
+                    "frontend": {"ports": [{"published": "8080"}]}}
+        parser = mock.Mock()
+        parser.error.side_effect = ValueError
+        with mock.patch.object(deploy, "compose") as command:
+            def check():
+                command.return_value.stdout = json.dumps({"services": services})
+                deploy.check_installation(parser)
+            check()
+            with mock.patch.dict(env, AEGIS_ORIGIN="https://soc.example.org"):
+                check()
+            front = services["frontend"]
+            with mock.patch.dict(front["ports"][0], host_ip="0.0.0.0"), self.assertRaises(ValueError):
+                check()
+            with mock.patch.dict(front, environment={"AEGIS_TLS": "on"}):
+                with self.assertRaises(ValueError):
+                    check()
+                with mock.patch.dict(env, AEGIS_ORIGIN="https://soc.example.org:8080"):
+                    with tempfile.TemporaryDirectory() as folder, mock.patch.object(deploy, "ROOT", Path(folder)):
+                        with self.assertRaises(ValueError):
+                            check()
+            for key, value in (("AEGIS_ORIGIN", "http://localhost:8081"),
+                               ("AEGIS_ORIGIN", "http://soc.example.org"),
+                               ("AEGIS_ORIGIN", "https://soc.example.org/path"),
+                               ("EMBER_ADMIN_EMAIL", "owner@"), ("AEGIS_ADMIN_TOKEN", ""),
+                               ("AEGIS_INTEGRATION_KEY", backup), ("AEGIS_INTEGRATION_KEY", "invalid")):
+                with self.subTest(key=key), mock.patch.dict(env, {key: value}), self.assertRaises(ValueError):
+                    check()
+
     def test_initialize(self):
         with tempfile.TemporaryDirectory() as wd:
             env = Path(wd) / ".env"
