@@ -93,8 +93,7 @@ class DeploymentTests(unittest.TestCase):
             key = Fernet.generate_key()
             db = sqlite3.connect(root / storage.DB)
             try:
-                db.execute("CREATE TABLE browser_sessions (digest TEXT)")
-                db.execute("INSERT INTO browser_sessions VALUES ('old')")
+                db.execute("INSERT INTO browser_sessions(digest,principal,fingerprint,expires) VALUES ('old','operator','old','2030-01-01')")
                 db.execute("CREATE TABLE scim_directory (token_hash TEXT, revision INTEGER)")
                 db.execute("INSERT INTO scim_directory VALUES ('old', 4)")
                 db.execute("CREATE TABLE oidc_grants (token TEXT)")

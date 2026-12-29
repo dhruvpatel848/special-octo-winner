@@ -113,6 +113,8 @@ class Source(Base):
         for key in ("credential", "lease", "expires"):
             fields.pop(key)
         fields["running"] = bool(self.lease and self.expires > utcnow())
+        if self.credential.startswith("gcp-account:"):
+            fields["google_account"] = self.credential.split(":", 1)[1]
         return fields
 
 
@@ -166,6 +168,8 @@ def prepare(config):
     if config.id:
         with session_scope() as db:
             prior = require(db, config.id, config.revision)
+            if prior.credential.startswith("gcp-account:"):
+                raise ConnectionFailure("Manage this connection through Google Cloud accounts.")
             if prior.provider != config.provider:
                 raise ConnectionFailure("Create a separate connection for a different provider.")
             if not secret and all(getattr(prior, k) == getattr(config, k) for k in ("url","username","auth")):
@@ -233,6 +237,8 @@ def download(config, secret, test=False, since=None):
 def persist(db, source, inventory, values, now):
     if source.provider in access_observations.LABELS:
         db.merge(access_observations.Snapshot(source=source.id,counts=values))
+        if isinstance(values, access_observations.GoogleWindow):
+            access_observations.persist_google(db, source, values)
         source.count = sum(values.values())
         return
     prefix = "inv-" if inventory else "EXT-"
@@ -309,7 +315,11 @@ def sync(key, revision, actor, automatic=False):
         row.lease, row.expires = lease, start + timedelta(minutes=4)
         audit(db,row,actor,"API sync started")
     try:
-        secret = cipher().decrypt(row.credential.encode()).decode()
+        if row.credential.startswith("gcp-account:"):
+            from .gcp_accounts import sync_secret
+            secret = sync_secret(row)
+        else:
+            secret = cipher().decrypt(row.credential.encode()).decode()
         # Anchor the initial window across failures, even before the first successful checkpoint.
         since = (row.last_success - timedelta(minutes=5) if row.last_success
                  else (state.failed_since or start) - timedelta(days=1))

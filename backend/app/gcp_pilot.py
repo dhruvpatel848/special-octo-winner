@@ -122,6 +122,8 @@ def verify_google(token: str, audience: str):
 
 
 class Pilot:
+    approval_roles = ("security", "owner")
+
     def __init__(self, storage: Storage, scopes: list[Scope], integrations=None):
         self.storage = storage
         self.integrations = integrations or {}
@@ -286,10 +288,20 @@ class Pilot:
             deny("Independent readback is missing, invalid or ambiguous", 503)
         return self.event(scope, case_id, role, proof)
 
-    def execute(self, scope, case_id):
+    def dispatch_allowed(self, scope):
+        return True
+
+    def before_reservation(self, scope):
+        pass
+
+    def execute(self, scope, case_id, *, read_only=False):
         integration = self.integrations.get(scope.id)
         if integration is None:
             deny("Writer is not configured for this scope", 404)
+        with self.storage.transaction(write=False) as db:
+            pending = self.case(db, scope, case_id)
+        if pending.get("grant") and pending.get("dispatch_grant") != pending["grant"]["id"]:
+            self.before_reservation(scope)
         with self.storage.transaction() as db:
             case = self.case(db, scope, case_id)
             if case["status"] not in ("applying", "rolling_back"):
@@ -297,6 +309,10 @@ class Pilot:
             grant = case["grant"]
             reserved = case.get("dispatch_grant") != grant["id"]
             if reserved:
+                if read_only:
+                    deny("Readback cannot initiate a new dispatch")
+                if pending != case:
+                    deny("Claim changed during archival")
                 self.check_running(db, scope)
                 if clock() >= grant["expires_at"]:
                     deny("The claimed grant expired before dispatch")
@@ -312,7 +328,7 @@ class Pilot:
         def allowed_to_dispatch():
             with self.storage.transaction(write=False) as db:
                 stopped = db.execute("SELECT stopped FROM gcp_pilot_scope WHERE id = ?", (scope.id,)).fetchone()["stopped"]
-                return not stopped
+                return not stopped and self.dispatch_allowed(scope)
 
         try:
             revision = integration[0].execute(scope, grant, may_write=reserved, allow_dispatch=allowed_to_dispatch, now=clock)
@@ -358,7 +374,8 @@ class Pilot:
         pair = self.pair(case, now)
         if not after_effect:
             # A revision change invalidates both authorizations, even if earlier evidence arrives again.
-            if case["approvals"] and (pair is None or event.revision not in case["approvals"].values()):
+            if case["approvals"] and (pair is None or event.revision not in case["approvals"].values()
+                    or not pair[0]["public_admin"] or not pair[1]["private_healthy"] or not pair[1]["fallback_ready"]):
                 case["approvals"] = {}
                 case["status"] = "observing"
             return
@@ -405,17 +422,20 @@ class Pilot:
                         and health["private_healthy"] and health["fallback_ready"])
         if not eligible:
             deny("Observed control and service conditions do not permit this transition")
+        required = {actor: event.revision for actor in self.approval_roles}
         if event.kind == "approve":
+            if role not in required:
+                deny("This role cannot approve", 403)
             if phase not in ("observing", "authorized"):
                 deny("Approval is unavailable")
             case["approvals"][role] = event.revision
-            if case["approvals"] == {"security": event.revision, "owner": event.revision}:
+            if case["approvals"] == required:
                 case["status"] = "authorized"
             return
         if phase not in ("authorized", "rollback_available"):
             deny("There is no authorized change to claim")
-        if not rollback and case["approvals"] != {"security": event.revision, "owner": event.revision}:
-            deny("Both approving roles must authorize the same revision")
+        if not rollback and case["approvals"] != required:
+            deny("Every required approver must authorize the same revision")
         case["grant"] = {
             "id": str(uuid4()), "mode": self.mode(scope), "operation": "rollback" if rollback else "correct",
             "expected_revision": event.revision, "rule_id": scope.rule_id,
@@ -485,6 +505,8 @@ async def lifespan(app: FastAPI):
     live_file = os.getenv("GCP_PILOT_LIVE_FILE")
     project = os.getenv("GCP_PILOT_LIVE_PROJECT")
     if live_file or project:
+        if os.getenv("EMBER_WORKSPACE_IMAGE") == "1":
+            raise ValueError("Standalone live enrollment is disabled in the workspace image")
         if (not live_file or not project or config or os.getenv("GCP_PILOT_REHEARSAL_IO")
                 or not (os.getenv("GCP_PILOT_DSN") or os.getenv("GCP_PILOT_STATE"))):
             raise ValueError("Live pilot requires separate enrollment, project confirmation and durable state")

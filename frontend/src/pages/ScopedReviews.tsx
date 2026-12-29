@@ -58,7 +58,7 @@ export function ScopedReviews({action}:{action:'approvals'|'remediation'}){
     <div className="flex flex-wrap items-center gap-3">
       <h1 className="mr-auto text-3xl font-semibold">{deciding?'Approvals':'Remediation'}</h1>
       <Input className="max-w-xs" aria-label="Filter reviews" placeholder="Search asset, finding or review" value={query} onChange={e=>filter(e.target.value)}/>
-      <Button variant="outline" onClick={()=>void reload()}><RefreshCw/>Refresh</Button>
+      <Button variant="outline" onClick={()=>void reload()}><RefreshCw/>Refresh reviews</Button>
     </div>
     <p className="text-ink-300">Review only · Decisions are recorded in the audit log. No change is applied to the asset.</p>
     <div className="grid items-start gap-5 lg:grid-cols-[2fr_3fr]">

@@ -1,5 +1,7 @@
 # Emberwatch | Organization setup
 
+The workspace requires [independent publishers and verified retention](GCP_EVIDENCE.md) before live dispatch. Follow that guide before enrollment.
+
 This source distribution runs on one Docker host in observation mode. Your team owns the administrator account, encryption keys and data volume. No accounts, existing records or connection secrets are included.
 
 1. Verify the ZIP against the independently supplied SHA-256 digest. Extract it into a new directory on a dedicated host with Python 3.10+, Docker Engine running Linux containers and Docker Compose v2 with `--wait`. Allow build access to image registries, npm and PyPI. Use a new Compose project name and a fresh volume. Reusing a project name can reconnect an old database.
@@ -14,4 +16,4 @@ See [inventory connections](INVENTORY_CONNECTIONS.md) and [alert sources](ALERT_
 
 ## Optional GCP change control
 
-The separate [GCP firewall pilot](GCP_LIVE.md) can change one enrolled sandbox policy. It requires its own deployment, Google identities and independent evidence. It remains disabled in this installation and has not been validated against a live project.
+See [integration setup and controlled GCP testing](UPGRADE.md). The workspace starts without enrolled policies. Settings → Enforcement can change an eligible Google Cloud firewall after enrollment and approval independently of host write settings. Keep delegation unconfigured outside an authorized disposable project. Live validation remains outstanding.

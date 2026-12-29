@@ -16,6 +16,7 @@ interface Provider {
   auth: string[]
 }
 interface Connection {
+  google_account?: string
   id: string
   revision: number
   name: string
@@ -286,7 +287,8 @@ export function Connections() {
               <Button size="sm" variant="ghost" disabled={locked} onClick={()=>act(source,source.enabled?'pause':'resume')}>
                 {source.enabled?<><Pause/>Pause</>:<><Play/>Resume</>}
               </Button>
-              <Button size="sm" variant="ghost" disabled={locked||!provider} onClick={()=>open(provider!,source)}><Pencil/>Edit</Button>
+              {source.google_account ? <a className="self-center px-2 text-accent" href="#google-accounts">Manage in Google Cloud</a> :
+                <Button size="sm" variant="ghost" disabled={locked||!provider} onClick={()=>open(provider!,source)}><Pencil/>Edit</Button>}
               <Button size="sm" variant="ghost" disabled={locked} onClick={()=>{reset();setPending(source)}}><Trash2/>Delete</Button>
             </div>
           </div>

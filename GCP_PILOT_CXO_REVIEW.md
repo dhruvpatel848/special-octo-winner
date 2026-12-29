@@ -1,5 +1,90 @@
 # Emberwatch | Board decision and enterprise product review
 
+## Independent evidence release gate | 29 December 2026
+
+**Hold production enforcement.** Publish this build for evaluation. The customer will supply the disposable Google Cloud project and access later. No live Google operation, permanent bucket lock or firewall change was attempted. This update supersedes the relevant findings below. It records an engineering assessment against the board criteria, without external certification.
+
+[Independent monitoring and retention setup](GCP_EVIDENCE.md) · [Change and recovery procedure](UPGRADE.md) · [Deployment](DEPLOYMENT.md)
+
+| P0 owner | Implemented and locally exercised | Required witness before acceptance |
+| --- | --- | --- |
+| Cloud architect and SOC | Separate policy and health publisher processes consume archived challenges. The policy observer checks Compute and effective interface rules. The health observer requires fresh results from separate primary and fallback uptime checks. The console reads distinct monitoring projects and repeats policy checks. | Demonstrate least privilege, publishing isolation, actual private route coverage, and live Google monitoring latency within the proof window. Verify other controls do not allow equivalent public access. |
+| CTO | A failed snapshot upload blocks dispatch. Only explicit operator confirmation permits retry of an unreserved claim. A reserved operation permits readback only. Losing a reply, restarting, then reconciling produced one intercepted change. A stop racing an intercepted write left only the stop marker. | Repeat on the approved VM and policy with external audit logs. Observe provider revision conflicts, restart, emergency fencing, an approved private fallback and verified recovery. Exclude competing deployments and prove the out-of-band recovery plan. |
+| CISO | Settings pins an existing Cloud Storage bucket. Replication checks locked retention and public access prevention, uses create-only writes, compares returned bytes and rejects divergent history. Emergency stop persists during archive outage. | Independent custodians must verify actual bucket policy, IAM separation, retention duration, ongoing availability, policy for expired objects and stale-volume recovery. Entries awaiting replication depend on host durability. |
+| Data protection and enterprise owner | Local provider routing, credential protection and fallback regressions passed. | Organizational approval for each model, fallback destination, residency and retention remains outstanding. Perform live connectivity tests only after approval. |
+
+### Evidence and limitations
+
+- 286 backend tests passed with temporary PostgreSQL databases, including intercepted provider and console cases. Five additional uptime checks rejected stale, conflicting, missing, misdirected and incomplete series. Four installation and recovery tests passed.
+- The production build and browser suites passed. Settings, archive pinning, Google discovery, advisory reasoning, scoped decisions, rejection controls, dual approval, conditional fallback and emergency stop were covered across UI and API tests. Cloud and model calls used test services. No customer account or private key was bundled.
+- Local tests used the actual publisher and archive code against controlled HTTP responses. They cannot establish real Google IAM behavior or immutable custody. The manual live exercise stays open. No P0 sign-off is implied by publication.
+- A fresh Docker rehearsal before final whitespace cleanup served all 1,663 paced reads successfully over TLS. With 50 MFA sessions, p95 was 265 ms and p99 was 422 ms over 1,000 calls. This short test provides no sustained capacity guarantee.
+- The application remains single-host. Account replacement, controlled rearm, independent long-term archival review and the earlier enterprise scale and competitive priorities remain open. A separately deployed writer is outside this console's stop domain.
+
+**Candidate archive** — 176 entries, SHA-256 `080e9676dfc61a441bf75809d083450d5cd3cc8bbccd4e5097db3674fdac93ba`. The hash refers to the distributed ZIP. This review and test harness remain in the repository.
+
+---
+
+
+## Integration and change-control decision | 29 December 2026
+
+**Hold customer production enforcement.** Authorize evaluation in isolation only. No Google Cloud change was performed. This is a role-based assessment incorporating a separate agent review of implementation and release controls. It does not represent customer sign-off, an independent audit or a live-provider attestation. This section supersedes older readiness statements below.
+
+[Organization deployment](ORG_SETUP.md) · [Integration and recovery runbook](UPGRADE.md) · [HTTPS and backups](DEPLOYMENT.md)
+
+### What changed and how to judge it
+
+| Perspective | Evidence and decision |
+| --- | --- |
+| CTO | Existing FastAPI, SQLite, workers and React application retained. Additive startup migrations register Google accounts, investigations and separate console storage. The seven provider adapters share a reasoning interface. Require cross-process failover tests before scaling beyond one host. |
+| CISO | Encrypted credential records, separate read and delegated write roles, asset grants, explicit approvals and pre-dispatch checks passed local tests. The HMAC journal has append-only application controls. Host and key custody are shared. A host owner could roll back the database. No external retention lock has been demonstrated. |
+| Product manager | Settings covers read-only account setup, project checks, scheduled ingestion, provider selection, fallback order, boundary preview and execution decisions. Enrollment still needs cloud IAM and independent publishers. Stopped or expired boundaries have no supported rearm or replacement process. |
+| SOC lead | Detections supplies bounded evidence to advisory specialists with source attribution. Reviewers can reject a proposal. Model responses cannot authorize a change. A linked alert narrows enrollment. A verified firewall change alone does not prove incident resolution. |
+| Cloud architect | Scope is a single eligible public TCP rule on a dedicated global policy and an exclusive VM identity. Correction narrows ingress. The approved fallback narrows to a different private range. Versioned snapshots support review. Arbitrary policy restoration and fleet changes are outside this contract. Two readers share a trusted process and rely on independent external metrics. |
+| Enterprise customer | Customer-owned deployment and secrets, HTTPS and scoped accounts are supported. Local operator and approver enrollment is required for this console. Federated identity participation, managed keyless delegation, tenant isolation and high availability remain purchasing gates. |
+
+### Release backlog and exit criteria
+
+**P0 | Before live authorization**
+
+1. Cloud architect and SOC lead must demonstrate the exact IAM grants, visibility, API response formats, effective policy and independent health publication in a disposable labeled project. Preserve before and after evidence, failed approvals, stale fingerprint refusal, recovery and cloud audit identifiers. Confirm no other account can publish trusted observations or operate the same policy.
+2. CTO and CISO must witness emergency stop during a delayed write and restart after a lost provider reply. Prove no duplicate change and safe reconciliation. The workspace image rejects standalone live configuration. The local stop cannot govern another deployment, undo completed work or guarantee a Google fence after the change window closes.
+3. Security operations must independently retain audit events, snapshots and signed checkpoints with retention enforcement and test restoration after host loss. Verify a restored older volume cannot silently reopen stopped work. Do not distribute writer credentials for observation deployments.
+4. Data protection owners must approve each provider and fallback route. Verify real credentials, model availability, routing, failure behavior, data residency and redaction against each permitted service before sending customer observations.
+
+**P1 | Before enterprise rollout**
+
+- Product and IAM teams should implement reviewed boundary retirement, key rotation, stop recovery and identity lifecycle handling for federated actors. Exercise deprovisioning during an active case.
+- Operations should measure ingestion lag, database contention, full journal verification cost and recovery time during sustained concurrent sync and investigations. Validate encrypted volume restoration at customer size and single-writer failover. The bundled backup utility is limited to 96 MiB.
+- SOC engineering should link verified outcomes to the originating investigation, preserve history across changes to evidence, and validate coverage and missing-data warnings with analysts.
+
+**P2 | Competitive priorities**
+
+[CrowdStrike Falcon Next-Gen SIEM](https://developer.crowdstrike.com/ngsiem/overview/) provides a benchmark for ingestion, correlation and workflow breadth. [Cortex XSIAM playbooks](https://docs-cortex.paloaltonetworks.com/r/Cortex-XSIAM/Cortex-XSIAM-3.x-Documentation/Playbooks) provide a benchmark for reusable multistep response. Measure time to an evidence-backed decision, analyst handoffs and verified recovery against those workflows. Prioritize ticket synchronization, reusable approval steps and outcome reporting. No comparative performance or detection claims were tested.
+
+### Validation record for this archive
+
+- **Passed locally** — 280 backend tests including isolated PostgreSQL coverage, four deployment tests including encrypted backup and restore, TypeScript and production build, and the browser suites for access, approval, cloud ingestion, Google account setup, model routing and SOC investigation. External provider responses were controlled by test fixtures. An HTTPS test endpoint exercised model authentication and fallback.
+- **Enforcement** — the browser exercise passed three consecutive times after correcting the test clock precision. Separate sessions requested, approved, applied a simulated policy change, observed failed health, applied the private fallback, verified recovery and stopped dispatch. API tests include single and dual review, rejection, denied access, discovery rotation, atomic proof retry, snapshots, restart persistence and standalone image exclusion.
+- **Fresh Docker installation** — the extracted ZIP passed readiness, TLS, authenticated WebSocket and MFA checks. Paced read traffic used temporary assets and alerts. All 1,663 measured calls returned HTTP 200. The temporary project and volume were removed.
+
+| Concurrent clients | Calls | Calls/s | p50 ms | p95 ms | p99 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 176 | 14.36 | 14 | 55 | 203 |
+| 20 | 487 | 18.74 | 16 | 167 | 446 |
+| 50 | 1,000 | 23.93 | 21 | 327 | 505 |
+
+The largest stage ran 41.8 seconds. These figures characterize a short single-host read workload. They establish no sustained ingestion, external model latency, production SLA or multi-host capacity.
+
+**Unverified** — real Google project discovery and IAM, live provider connections, real policy mutation, cloud fencing, independent publishers, live rollback and third-party immutable retention. No real cloud accounts or production resources were changed.
+
+**Distribution** — [173-entry ZIP](release/Emberwatch-observation.zip), SHA-256 `8442376ac3bdb2932652753cf3d1fbfcbec2a82982558df862ecc4e468cf5326`. CRC, manifest contents against working files, blank bootstrap fields and private-key material checks passed. The review and source test harness remain outside the customer archive.
+
+---
+
+## Earlier board decisions and evidence
+
+
 Current [GCP sandbox change-control assessment](#gcp-sandbox-change-control--28-december-2026-utc) and [deployment guide](GCP_LIVE.md).
 
 **27 December 2026 · Repository revision `073be38` · Decision for the next 12–24 months**

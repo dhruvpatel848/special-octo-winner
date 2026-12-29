@@ -1,4 +1,7 @@
+import { Enforcement } from './Enforcement'
 import {ScopedReviews} from './ScopedReviews'
+import {SocWorkbench} from '@/components/SocWorkbench'
+import {Sheet} from '@/components/ui/sheet'
 import {useEffect,useState} from 'react'
 import {Download,LogOut,RefreshCw,ShieldCheck} from 'lucide-react'
 import {api,useApi} from '@/lib/api'
@@ -47,6 +50,8 @@ function Connections({nodes,edges}:{nodes:Node[];edges:Edge[]}){
 }
 
 function Records({view}:{view:View}){
+  const {scope,role}=useSession()
+  const [investigation,inspect]=useState<Incident|null>(null)
   const {data,error,reload}=useApi(endpoints[view])
   const [filter,setFilter]=useState('')
   const [problem,fail]=useState('')
@@ -68,7 +73,7 @@ function Records({view}:{view:View}){
     <div className="flex flex-wrap items-center gap-3">
       <h1 className="mr-auto text-3xl font-semibold">{labels[view]}</h1>
       {view!=='graph'&&<Input className="max-w-xs" aria-label="Filter records" placeholder="Search visible records" value={filter} onChange={e=>setFilter(e.target.value)}/>}
-      <Button variant="outline" onClick={()=>void reload()}><RefreshCw/>Refresh</Button>
+      <Button variant="outline" onClick={()=>void reload()}><RefreshCw/>Refresh workspace</Button>
       {view==='reports'&&<Button disabled={!rows.length} onClick={download}><Download/>Export incidents</Button>}
     </div>
     {problem&&<p role="alert">{problem}</p>}
@@ -80,13 +85,19 @@ function Records({view}:{view:View}){
         <div className={card}>{rows.map((a:Incident)=><article className="grid gap-2 border-b border-white/10 py-4 last:border-0 md:grid-cols-[1fr_2fr_1fr]" key={a.id}>
           <time className="text-sm text-ink-300">{new Date(a.ts).toLocaleString()}</time>
           <div className="break-words"><strong>{a.title}</strong><p className="text-sm text-ink-300">{a.assets.join(', ')} · {a.id}</p></div>
-          <p className="capitalize">{a.severity} · {a.status}</p>
+          <div><p className="capitalize">{a.severity} · {a.status}</p>
+            {view==='detections' && scope?.views.includes('assets') && (role==='operator'||role==='admin') &&
+              <Button size="sm" className="mt-2" onClick={()=>inspect(a)}>Investigate</Button>}
+          </div>
         </article>)}</div>}
+    {investigation && <Sheet open onOpenChange={open=>{if(!open)inspect(null)}} title={investigation.title} subtitle={investigation.id}>
+      <SocWorkbench alertId={investigation.id}/>
+    </Sheet>}
   </section>
 }
 
 export function ScopedWorkspace(){
-  const {scope,signOut}=useSession()
+  const {scope,signOut,principal}=useSession()
   const views=(scope?.views??[]) as (keyof typeof labels)[]
   const [current,select]=useState(views[0])
   return <main className="h-dvh overflow-auto bg-[radial-gradient(ellipse_at_top_left,#4c1d12,transparent_45%)]">
@@ -98,6 +109,7 @@ export function ScopedWorkspace(){
       </header>
       <nav className="flex flex-wrap gap-2">{views.map(view=><Button key={view} variant={view===current?'default':'ghost'} aria-pressed={view===current} onClick={()=>select(view)}>{labels[view]}</Button>)}</nav>
       {current==='approvals'||current==='remediation'?<ScopedReviews key={current} action={current}/>:current?<Records key={current} view={current}/>:<p className={card}>No resources assigned. Contact your workspace administrator.</p>}
+      {!principal?.startsWith('oidc:') && (current==='approvals'||current==='remediation')&&<Enforcement/>}
     </div>
   </main>
 }

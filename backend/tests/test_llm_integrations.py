@@ -116,3 +116,108 @@ def test_integrated_access_revocation_and_health(vault, monkeypatch):
         assert client.get(URL, headers=auth).status_code == 401
     finally:
         client.close()
+
+
+@pytest.mark.parametrize("provider,model,endpoint,suffix", [
+    ("gemini", "gemini-2.5-flash", "", "/v1beta/models/gemini-2.5-flash:generateContent"),
+    ("openai", "gpt-4.1", "", "/v1/chat/completions"),
+    ("claude", "claude-test", "", "/v1/messages"),
+    ("azure", "deployment-01", "https://company.openai.azure.com/openai/v1", "/chat/completions"),
+    ("bedrock", "anthropic.claude-v2:1", "https://bedrock-runtime.us-west-2.amazonaws.com",
+     "/model/anthropic.claude-v2:1/converse"),
+    ("ollama", "local:latest", "https://ollama.example", "/api/chat"),
+    ("compatible", "gpt-test", "https://models.example/custom/v1", "/chat/completions"),
+])
+def test_gateway_wires_seven_provider_formats(vault, monkeypatch, provider, model, endpoint, suffix):
+    import json
+
+    def exchange(url, method, headers, data, timeout):
+        assert method == "POST" and timeout > 0 and url.endswith(suffix)
+        assert url.startswith(endpoint or {"openai": "https://api.openai.com/",
+            "claude": "https://api.anthropic.com/", "gemini": "https://generativelanguage.googleapis.com/"}[provider])
+        assert SECRET not in url and SECRET.encode() not in data
+        field = {"gemini": "x-goog-api-key", "azure": "api-key", "claude": "x-api-key"}.get(provider, "Authorization")
+        assert headers[field] == ("Bearer " if field == "Authorization" else "") + SECRET
+        payload = json.loads(data)
+        if provider == "gemini":
+            assert payload["contents"][0]["parts"][0]["text"]
+            return {"candidates": [{"content": {"parts": [{"text": "answer"}]}}]}
+        if provider == "bedrock":
+            assert payload["messages"][0]["content"][0]["text"]
+            return {"output": {"message": {"content": [{"text": "answer"}]}}}
+        assert payload["messages"][-1]["content"] and payload["model"] == model
+        if provider == "claude":
+            return {"content": [{"type": "text", "text": "answer"}]}
+        if provider == "ollama":
+            assert not payload["stream"]
+            return {"message": {"content": "answer"}}
+        return {"choices": [{"message": {"content": "answer"}}]}
+
+    monkeypatch.setattr(integration.connection_http, "exchange", exchange)
+    monkeypatch.setattr(integration.httpx.Client, "get", lambda *_a, **_kw: SimpleNamespace(
+        status_code=200, raise_for_status=lambda: None, json=lambda: {"type": "model", "id": model}))
+    payload = {**BODY, "provider": provider, "model": model, "endpoint": endpoint}
+    assert vault.post(URL + "/test", json=payload).is_success
+    assert vault.post(URL + "/activate", json=payload).is_success
+    value, metadata = llm.generate_text("Evidence", "Mission", managed_only=True)
+    assert value == "answer" and metadata["provider"] == provider and metadata["model"] == model
+
+
+def test_gateway_order_encryption_rotation_and_schema_fallback(vault, monkeypatch):
+    from pydantic import BaseModel
+
+    class Report(BaseModel):
+        status: str
+
+    primary = {**BODY, "provider": "openai", "model": "one"}
+    secondary = dict(provider="compatible", model="two", endpoint="https://model.example/v1",
+                     credential="second-fixture-key")
+    tertiary = dict(provider="compatible", model="three", endpoint="https://backup.example/v1",
+                    credential="third-fixture-key")
+    monkeypatch.setattr(integration, "probe", lambda _: None)
+    response = vault.post(URL + "/activate", json={**primary, "fallbacks": [secondary, tertiary]})
+    assert response.is_success and len(response.json()["fallbacks"]) == 2
+    with db.session_scope() as s:
+        data = response.text + s.scalar(select(integration.profiles.c.payload)) + str([e.to_dict() for e in s.query(db.AuditEvent)])
+    assert all(r["credential"] not in data for r in (primary, secondary, tertiary))
+
+    attempts = []
+    def complete(route, prompt, system, budget):
+        attempts.append(route.model)
+        assert "schema" in system and "evidence" in prompt and budget > 0
+        if route.model == "one":
+            raise ValueError("Internal provider failure " + SECRET)
+        if route.model == "two":
+            return '{"invalid": "response"}'
+        assert route.credential.get_secret_value() == tertiary["credential"]
+        return '{"status": "reviewed"}'
+
+    monkeypatch.setattr(integration, "complete", complete)
+    report, meta = llm.reason("soc-triage", "assess", {}, Report, lambda: None, managed_only=True)
+    assert report.status == "reviewed"
+    assert meta["fallback_from"] == "openai" and meta["fallback_index"] == 2
+    assert attempts == ["one", "two", "three"] and SECRET not in str(meta)
+    changed = {**tertiary, "endpoint": "https://other.example/v1", "credential": ""}
+    assert vault.post(URL + "/activate", json={**changed, "revision": 1}).is_success
+    assert not integration.current().credential.get_secret_value()
+    assert vault.post(URL + "/activate", json={**primary, "revision": 1}).status_code == 409
+    assert vault.post(URL + "/activate", json={"revision": 2, "provider": "offline"}).is_success
+    assert llm.generate_text("x", "y", managed_only=True)[0] is None
+
+
+def test_gateway_rejects_unsafe_destinations_and_ambient_fallback(vault, monkeypatch):
+    monkeypatch.setattr(llm, "resolve_mode", lambda: pytest.fail("must not use environment providers"))
+    assert llm.generate_text("x", "y", managed_only=True)[1]["fallback_reason"] == "no_active_provider"
+    for provider, target in (
+        ("compatible", "http://localhost:8000"),
+        ("compatible", "https://server.example/v1?key=" + SECRET),
+        ("azure", "https://company.openai.azure.com.other/openai/v1"),
+        ("bedrock", "https://bedrock-runtime.us-west-2.amazonaws.com.example"),
+        ("openai", "https://attacker.example"),
+        ("ollama", "https://name:pass@ollama.example"),
+    ):
+        result = vault.post(URL + "/test", json={**BODY, "provider": provider, "endpoint": target})
+        assert result.status_code == 422 and SECRET not in result.text
+    result = vault.post(URL + "/test", json={**BODY, "provider": "compatible", "endpoint": "https://169.254.169.254"})
+    assert result.status_code == 502 and SECRET not in result.text
+    assert vault.get(URL).json()["revision"] == 0

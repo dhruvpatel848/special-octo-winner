@@ -2,6 +2,7 @@ import { useSearchParams } from 'react-router-dom'
 import { ChevronRight, CircleCheck, Fingerprint, History, Inbox, Monitor, Radar, RefreshCw, Search, X, Ban, Lightbulb, ShieldAlert, ShieldCheck, Undo2 } from 'lucide-react'
 import * as React from 'react'
 import { AssetDrawer } from '@/components/AssetDrawer'
+import { SocWorkbench } from '@/components/SocWorkbench'
 import { ExecBadge, JsonView, SeverityBadge, StatusBadge } from '@/components/domain'
 import { InsightBlock } from '@/components/mission/Widgets'
 import { Badge } from '@/components/ui/badge'
@@ -94,6 +95,7 @@ function Details({item,alerts,inspect,select}:{item:Detection;alerts:Detection[]
       <div><dt>ATT&CK tactic</dt><dd>{item.tactic || 'Unmapped'}</dd></div>
       <div><dt>Technique</dt><dd>{item.technique || 'Unmapped'}</dd></div>
     </dl>
+    <SocWorkbench alertId={item.id}/>
     <h3><Fingerprint size={18}/>Observed evidence</h3>
     <div className="det-evidence"><Evidence value={item.evidence}/></div>
     {item.id.startsWith("EXT-") && !!item.evidence?.observation && <ObservationHistory key={item.id} id={item.id}/>}

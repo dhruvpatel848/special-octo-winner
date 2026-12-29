@@ -38,11 +38,14 @@ backend/app/defence/ledger.py
 backend/app/defence/sandbox.py
 backend/app/defence/storage.py
 backend/app/detection.py
+backend/app/enforcement.py
 backend/app/events.py
 backend/app/exposure.py
 backend/app/factory_harness.py
 backend/app/feeds.py
 backend/app/fix_reviews.py
+backend/app/gcp_accounts.py
+backend/app/gcp_archive.py
 backend/app/gcp_firewall_pipeline.py
 backend/app/gcp_fleet.py
 backend/app/gcp_live.py
@@ -77,6 +80,7 @@ backend/app/resource_inventory.py
 backend/app/runtime.py
 backend/app/sandbox.py
 backend/app/scim.py
+backend/app/soc_workbench.py
 backend/app/vendor_api.py
 backend/app/workflow.py
 backend/app/workspace_users.py
@@ -100,6 +104,7 @@ frontend/src/components/FixReview.tsx
 frontend/src/components/GraphExplorers.tsx
 frontend/src/components/PathTimeline.tsx
 frontend/src/components/SignIn.tsx
+frontend/src/components/SocWorkbench.tsx
 frontend/src/components/asset-drawer.css
 frontend/src/components/charts/LiveChart.tsx
 frontend/src/components/charts/SentinelVisuals.tsx
@@ -138,8 +143,11 @@ frontend/src/pages/Connections.tsx
 frontend/src/pages/Dashboard.tsx
 frontend/src/pages/Defence.tsx
 frontend/src/pages/DirectorySync.tsx
+frontend/src/pages/Enforcement.tsx
 frontend/src/pages/Evidence.tsx
+frontend/src/pages/GcpAccounts.tsx
 frontend/src/pages/Graph.tsx
+frontend/src/pages/LLMGateway.tsx
 frontend/src/pages/MailSettings.tsx
 frontend/src/pages/MissionControl.tsx
 frontend/src/pages/Recovery.tsx
@@ -163,3 +171,6 @@ frontend/vite.config.ts
 sandbox/services/svc.py
 scripts/deploy.py
 scripts/storage.py
+UPGRADE.md
+backend/app/gcp_observer.py
+GCP_EVIDENCE.md

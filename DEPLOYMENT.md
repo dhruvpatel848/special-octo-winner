@@ -1,5 +1,7 @@
 # Deploy Emberwatch in observation mode
 
+The workspace requires [independent publishers and verified retention](GCP_EVIDENCE.md) before live dispatch. Follow that guide before enrollment.
+
 ## Supported footprint
 
 Use one trusted host with Linux containers, a running Docker Engine, Compose v2 with `--wait`, local encrypted storage and Python 3.10+ for the launcher. Allow registry, npm and PyPI access during the build. The host launcher uses the standard library only. One backend owns one SQLite volume. Do not scale replicas or share a volume across hosts. The collector sees the container and its network namespace. It does not inventory the underlying host, other clusters or an entire customer network. Host and cloud enforcement, the legacy workload and synthetic sandbox are disabled.
@@ -124,4 +126,4 @@ After building the frontend, run `node scripts/check-fix-review.mjs` from the fr
 
 ## Optional GCP change control
 
-The separate [GCP firewall pilot](GCP_LIVE.md) can change one enrolled sandbox policy. It requires its own deployment, Google identities and independent evidence. It remains disabled in this installation and has not been validated against a live project.
+See [integration setup and controlled GCP testing](UPGRADE.md). The workspace starts without enrolled policies. Settings → Enforcement can change an eligible Google Cloud firewall after enrollment and approval independently of host write settings. Keep delegation unconfigured outside an authorized disposable project. Live validation remains outstanding.

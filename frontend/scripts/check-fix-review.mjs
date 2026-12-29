@@ -323,7 +323,7 @@ try {
   await reviewer.locator('textarea').fill('Review completed')
   await reviewer.getByRole('button',{name:'Approve',exact:true}).click()
   await reviewer.getByText(/approved · Requested by test-operator/).waitFor()
-  await submitter.getByText('Refresh',{exact:true}).click()
+  await submitter.getByText('Refresh reviews',{exact:true}).click()
   await submitter.getByText(/approved · Requested by test-operator/).waitFor()
   await submitter.getByText(/Reviewed by test-approver.*Review completed/).waitFor()
   const asset=await admin.evaluate(async()=>await (await fetch('/api/assets/test-host')).json())

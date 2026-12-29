@@ -32,6 +32,9 @@ from .db import (
 from .defence.api import router as defence_router
 from .events import bus
 from . import read_snapshot, fix_reviews, workspace_users, identity, oidc, scim, resource_access
+from . import gcp_accounts, enforcement, soc_workbench, gcp_archive
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from .graphsvc import graph_payload
 from .runtime import RUNTIMES
 from .sandbox import sandbox
@@ -122,7 +125,7 @@ async def lifespan(app: FastAPI):
         metrics.start()
         monitor.start()
         async with connections.scheduler():
-            workers = [asyncio.create_task(job()) for job in (fix_reviews.expiry_worker,oidc.monitor)] if access.production else []
+            workers = [asyncio.create_task(job()) for job in (fix_reviews.expiry_worker,oidc.monitor,gcp_archive.worker)] if access.production else []
             try:
                 yield
             finally:
@@ -146,6 +149,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Emberwatch Cyber Defense", version="1.0.0", lifespan=lifespan)
+
+@app.exception_handler(RequestValidationError)
+async def redact_input(request: Request, error: RequestValidationError):
+    if request.url.path.startswith(("/api/integrations/", "/api/enforcement")):
+        return JSONResponse({"detail":"Check required fields and credential formats."}, status_code=422)
+    return await request_validation_exception_handler(request, error)
 app.add_middleware(CORSMiddleware, allow_origins=[access.origin] if access.production else settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "backend", access.hostname] if access.production else ["127.0.0.1", "localhost", "backend", "testserver"])
 
@@ -1382,6 +1391,9 @@ app.include_router(inventory_feeds.router)
 app.include_router(oidc.router)
 app.include_router(scim.router)
 app.include_router(resource_access.router)
+app.include_router(gcp_accounts.router)
+app.include_router(enforcement.router)
+app.include_router(soc_workbench.router)
 app.include_router(fix_reviews.router)
 app.include_router(llm_router)
 app.include_router(defence_router)

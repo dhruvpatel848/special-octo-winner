@@ -1,6 +1,8 @@
 # Dedicated GCP firewall pilot
 
-**Release gate is open for testing only.** No live Google project has been validated for this build. The normal Emberwatch deployment stays read-only. This separate API can change a real global network firewall policy. Keep it isolated from the dashboard, on a dedicated trusted runner with its own identities, HTTPS ingress and ledger. Do not start it on a shared observation host.
+The workspace requires [independent publishers and verified retention](GCP_EVIDENCE.md) before live dispatch. Follow that guide before enrollment.
+
+**Release gate is open for testing only.** No live Google project has been validated for this build. The packaged workspace uses [Settings enrollment](UPGRADE.md) and has its own independent write path. This page documents the standalone service. Never deploy both against the same project. This separate API can change a real global network firewall policy. Keep it isolated from the dashboard, on a dedicated trusted runner with its own identities, HTTPS ingress and ledger. Do not start it on a shared observation host.
 
 ## Before enrollment
 

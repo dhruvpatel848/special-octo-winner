@@ -182,6 +182,10 @@ def authorize(method: str, path: str, user: User | None) -> int | None:
         return None if method == "POST" and path == "/api/ingest/assets" else 403
     if user.role == "ingest":
         return None if method == "POST" and path == "/api/ingest/alerts" else 403
+    if path == "/api/soc/workbench":
+        return None if user.role in {"admin", "operator"} and method in {"GET", "POST"} else 403
+    if path == "/api/enforcement" or path.startswith("/api/enforcement/"):
+        return None if user.role in {"admin", "operator", "approver"} and method in {"GET", "POST"} else 403
     if path.startswith("/api/integrations"):
         return None if user.role == "admin" else 403
     if any(path == prefix or path.startswith(prefix + "/") for prefix in (

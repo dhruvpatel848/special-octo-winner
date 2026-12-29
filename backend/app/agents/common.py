@@ -93,7 +93,7 @@ def think(rt: MissionRuntime, agent: str, task: str, context: dict[str, Any], of
     structured_task = _build_task(agent, task)
     result, meta = llm.reason(agent, structured_task, context, AgentInsight, lambda: offline)
     out = {**result.model_dump(), "provider": meta.get("provider"), "meta": meta}
-    label = "LLM specialist (Deep Agents)" if meta.get("provider") != "offline" else "deterministic reasoner"
+    label = "LLM specialist" if meta.get("provider") != "offline" else "deterministic reasoner"
     rt.emit("llm", f"{label}: {result.summary}", execution="llm" if meta.get("provider") != "offline" else "system",
             data=out)
     return out

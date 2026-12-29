@@ -153,11 +153,12 @@ class MonitoringReadback:
             "asset_id": case["asset_id"], "service": case["service"], "challenge": case["challenge"],
             "operation": case.get("effect_operation") or "baseline",
         }
+        project = getattr(self.transport, "monitor_project", case["project"])
         filters = [f'metric.type = "{self.metric}"', 'resource.type = "global"']
         # Values come from enrollment, UUIDs, or the bounded pilot receipt schema.
         filters.extend(f'metric.labels.{key} = "{value}"' for key, value in labels.items())
         result = self.transport.request(
-            "GET", f"/v3/projects/{case['project']}/timeSeries",
+            "GET", f"/v3/projects/{project}/timeSeries",
             params={"filter": " AND ".join(filters), "view": "FULL", "pageSize": 20,
                     "interval.startTime": timestamp(now - 120), "interval.endTime": timestamp(now)},
         )
@@ -173,7 +174,7 @@ class MonitoringReadback:
         actual = metric.get("labels", {})
         resource_labels = resource.get("labels", {})
         if (metric.get("type") != self.metric or resource.get("type") != "global"
-                or not isinstance(resource_labels, dict) or resource_labels.get("project_id") != case["project"]
+                or not isinstance(resource_labels, dict) or resource_labels.get("project_id") != project
                 or not isinstance(actual, dict)
                 or any(actual.get(key) != value for key, value in labels.items())):
             raise Unavailable("Monitoring series does not match the bound scope")

@@ -6,7 +6,7 @@ import json
 from sqlalchemy import JSON
 from sqlalchemy.orm import Mapped, mapped_column
 
-from .db import Base, utcnow
+from .db import Asset, Base, TelemetryEvent, utcnow
 from .connection_http import ConnectionFailure
 
 PROVIDERS = [
@@ -24,6 +24,47 @@ class Snapshot(Base):
     __tablename__ = "cloud_access_snapshots"
     source: Mapped[str] = mapped_column(primary_key=True)
     counts: Mapped[dict] = mapped_column(JSON)
+
+
+class GoogleWindow(dict):
+    """Keep only decision counts. Instance references live in memory until matched."""
+    def __init__(self, project, end):
+        super().__init__()
+        self.project = project
+        self.end = end.replace(tzinfo=None)
+        self.decisions = Counter()
+
+    def add(self, entry):
+        decision = google_outcome(entry)
+        self[decision] = self.get(decision, 0) + 1
+        labels = (entry.get("resource") or {}).get("labels") or {}
+        instance = (entry.get("jsonPayload") or {}).get("instance") or {}
+        if labels.get("project_id") != self.project or instance.get("project_id", self.project) != self.project:
+            return
+        zone = labels.get("zone") or instance.get("zone")
+        vm = labels.get("instance_id") or instance.get("vm_name")
+        if zone and vm:
+            self.decisions[(f"gcp:{self.project}:{zone}:{vm}", decision)] += 1
+
+
+def persist_google(db, source, window):
+    """Replace the rolling summary instead of counting overlapping log windows twice."""
+    index = {}
+    for aid, data in db.query(Asset.id, Asset.software).filter(Asset.id.like("inv-%")):
+        for key in (data or {}).get("cloud_keys", []):
+            if key.startswith(f"gcp:{window.project}:"):
+                index[key] = aid if key not in index else None
+    db.query(TelemetryEvent).filter(
+        TelemetryEvent.source == "gcp_logs", TelemetryEvent.payload["connection"].as_string() == source.id
+    ).delete(synchronize_session=False)
+    matched = Counter()
+    for (key, decision), count in window.decisions.items():
+        if index.get(key):
+            matched[index[key], decision] += count
+    for (aid, decision), count in matched.items():
+        db.add(TelemetryEvent(ts=window.end, source="gcp_logs", asset_id=aid, event_type=decision,
+                              payload={"project": window.project, "connection": source.id, "count": count,
+                                       "window_minutes": 60}, parser="gcp_log_window"))
 
 
 def aws_outcome(message):
@@ -85,6 +126,7 @@ def download(config, request):
     counts = Counter()
     token = None
     aws = config.provider=="aws_logs"
+    window = GoogleWindow(config.url.rsplit("/", 1)[-1], end) if not aws else None
     for _ in range(60):
         if aws:
             body = {"logGroupName":config.url.split("/")[-1].replace("~","/"), "limit":1000,
@@ -101,10 +143,11 @@ def download(config, request):
             if token:
                 body["pageToken"]=token
             page = request("POST","/v2/entries:list",json=body)
-            counts.update(google_outcome(entry) for entry in page.get("entries",[]))
+            for entry in page.get("entries", []):
+                window.add(entry)
             token = page.get("nextPageToken")
         if not token:
-            return dict(counts)
+            return dict(counts) if aws else window
     raise ConnectionFailure("Access log query exceeds 60 pages. Narrow the logging scope.")
 
 

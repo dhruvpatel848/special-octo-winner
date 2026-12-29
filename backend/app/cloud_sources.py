@@ -101,7 +101,9 @@ def gcp_token(config, secret, exchange):
     try:
         credentials = Credentials.from_service_account_info(
             {"token_uri":endpoint,"client_email":config.username,"private_key":secret},
-            scopes=["https://www.googleapis.com/auth/cloud-platform" if config.provider in ("scc","gcp_assets","gcp_logs") else "https://www.googleapis.com/auth/compute.readonly"])
+            scopes=["https://www.googleapis.com/auth/cloud-platform.read-only" if config.provider == "gcp_accounts"
+                    else "https://www.googleapis.com/auth/cloud-platform" if config.provider in ("scc","gcp_assets","gcp_logs")
+                    else "https://www.googleapis.com/auth/compute.readonly"])
     except (ValueError, TypeError):
         raise ConnectionFailure("Check the PEM private key for the selected service account.") from None
 

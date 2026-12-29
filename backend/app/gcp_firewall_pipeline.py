@@ -210,8 +210,7 @@ class EffectiveFirewallReadback(MonitoringReadback):
         super().__init__(transport, "policy_read")
         self.firewall = firewall
 
-    def proof(self, case, now):
-        sample = super().proof(case, now)
+    def observe(self, case):
         scope = SimpleNamespace(id=case["scope"], project=case["project"], rule_id=case["rule_id"], asset_id=case["asset_id"])
         approved = self.firewall
         resource = verify_instance(self.transport, scope, approved)
@@ -226,15 +225,17 @@ class EffectiveFirewallReadback(MonitoringReadback):
         if len(matches) != 1:
             raise Unavailable("Dedicated firewall policy is not effective on the enrolled interface")
         revision, marker, cidr = FirewallWriter(self.transport, approved).read(scope)
-        if case["mode"] == "live" and not sample["operation"] and marker != "ready":
+        operation = case.get("effect_operation")
+        if case["mode"] == "live" and not operation and marker != "ready":
             raise Unavailable("Enrolled policy is not ready")
-        possible = {
-            (True, case["desired"]["private_route"]): "0.0.0.0/0",
-            (False, case["desired"]["private_route"]): approved.primary_cidr,
-            (False, case["rollback"]["private_route"]): approved.fallback_cidr,
-        }
-        if (sample["revision"] != revision or possible.get((sample["public_admin"], sample["private_route"])) != cidr
-                or (sample["operation"] is not None and marker != f"applied:{sample['operation']}")):
-            raise Unavailable("Monitoring policy sample conflicts with Compute readback")
+        if operation and marker != f"applied:{operation}":
+            raise Unavailable("Policy marker does not match this operation")
         approved.check_managed(reviewed_rules(matches[0].get("rules")), cidr)
+        route = case["rollback"] if cidr == approved.fallback_cidr else case["desired"]
+        return revision, cidr == "0.0.0.0/0", route["private_route"]
+
+    def proof(self, case, now):
+        sample = super().proof(case, now)
+        if self.observe(case) != (sample["revision"], sample["public_admin"], sample["private_route"]):
+            raise Unavailable("Monitoring policy sample conflicts with Compute readback")
         return sample

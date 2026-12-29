@@ -296,6 +296,10 @@ class Setting(Base):
 
 
 def init_db() -> None:
+    from .access import access
+    if access.production:
+        from . import enforcement, gcp_accounts, soc_workbench  # register additive integration tables
+        enforcement.migrate()
     Base.metadata.create_all(engine)
 
 

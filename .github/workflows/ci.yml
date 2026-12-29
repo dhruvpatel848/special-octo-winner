@@ -82,6 +82,9 @@ jobs:
       - run: npm run build:fleet
       - run: npx playwright install --with-deps chromium
       - run: TEST_PYTHON=python node scripts/check-fix-review.mjs
+      - run: TEST_PYTHON=python node scripts/check-gcp-accounts.mjs
+      - run: TEST_PYTHON=python node scripts/check-llm-gateway.mjs
+      - run: TEST_PYTHON=python node scripts/check-enforcement.mjs
       - run: node fleet/check.mjs
       - name: Test existing synthetic workflows
         env:

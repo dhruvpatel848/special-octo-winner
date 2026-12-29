@@ -19,8 +19,9 @@ COMPUTE_READ = "https://www.googleapis.com/auth/compute.readonly"
 MONITOR_READ = "https://www.googleapis.com/auth/monitoring.read"
 
 
-def credentials(account, role):
-    source, _ = google.auth.default(scopes=[CLOUD])
+def credentials(account, role, source=None):
+    if source is None:
+        source, _ = google.auth.default(scopes=[CLOUD])
     return impersonated_credentials.Credentials(
         source_credentials=source, target_principal=account,
         target_scopes={"writer": ["https://www.googleapis.com/auth/compute",
@@ -46,11 +47,13 @@ class GoogleTransport:
         self.instance = f"{self.base}/zones/{firewall.zone}/instances/{firewall.instance}"
         self.lock = threading.Lock()
         self.credential = None
+        self.source = None
 
     def token(self):
         with self.lock:
             if self.credential is None:
-                self.credential = credentials(self.account, self.role)
+                self.credential = (credentials(self.account, self.role, self.source)
+                                   if self.source else credentials(self.account, self.role))
             if not self.credential.valid:
                 request = Request()
 
@@ -65,7 +68,7 @@ class GoogleTransport:
         if method == "GET":
             if self.role == "writer" and path == f"/v3/projects/{self.project_number}":
                 return "https://cloudresourcemanager.googleapis.com"
-            if self.role in ("policy", "health") and path == f"/v3/projects/{self.project}/timeSeries":
+            if self.role in ("policy", "health") and path == f"/v3/projects/{getattr(self,'monitor_project',self.project)}/timeSeries":
                 return "https://monitoring.googleapis.com"
             if self.role in ("policy", "writer") and path in (self.policy, self.instance):
                 return "https://compute.googleapis.com"

@@ -151,6 +151,10 @@ def limited_response(scope,path,method):
     # The handlers recheck the specific plan and role under the review transaction.
     submit=scope[1]["remediation"]
     decide=scope[1]["approvals"]
+    if path == "/api/soc/workbench" and scope[1]["detections"] and scope[1]["assets"]:
+        return None
+    if (submit or decide) and (path == "/api/enforcement" or path.startswith("/api/enforcement/")):
+        return None  # The console checks each named actor and asset again at dispatch.
     if method=="GET" and (
         (submit and path in ("/api/fix-reviews/preview","/api/fix-reviews/recommendations")) or
         ((submit or decide) and path in ("/api/fix-reviews","/api/fix-reviews/workspace")) or

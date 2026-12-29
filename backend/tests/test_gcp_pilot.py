@@ -392,6 +392,8 @@ class MonitoringEmitter:
     def handle(self, method, path, params, body):
         assert method == "GET" and path.startswith("/v3/projects/") and path.endswith("/timeSeries")
         assert f'aegis/pilot/{self.kind}"' in params["filter"][0]
+        for series in self.series:
+            series["resource"]["labels"]["project_id"] = path.split("/")[3]
         return 200, {"timeSeries": self.series}
 
 
@@ -738,6 +740,10 @@ def test_compute_writer_rejects_recreated_vm_even_at_same_policy_revision(comput
 @pytest.fixture
 def google_api(rehearsal, monkeypatch, tmp_path):
     """Exercise live routing and the real HTTP serialization without credentials or external IO."""
+    return intercept_google(rehearsal, monkeypatch, tmp_path)
+
+
+def intercept_google(rehearsal, monkeypatch, tmp_path):
     import httpx
     from app import gcp_live
 
@@ -759,7 +765,7 @@ def google_api(rehearsal, monkeypatch, tmp_path):
     monkeypatch.setenv("GCP_PILOT_LIVE_FILE", str(path))
     monkeypatch.setenv("GCP_PILOT_LIVE_PROJECT", scope["project"])
 
-    def credential(account, role):
+    def credential(account, role, source=None):
         assert account == accounts[role]
         return SimpleNamespace(valid=True, token=role)
 
