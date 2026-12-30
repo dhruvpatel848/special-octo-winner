@@ -68,6 +68,8 @@ Before upgrading a token installation, back up the volume and original keys. Set
 
 ## Operations
 
+For the standard Linux ZIP installation use the [one-command upgrade](UPGRADE.md#one-command-linux-upgrade). After an automated upgrade retain the generated Compose volume selection.
+
 - `docker compose ps` shows container health. `curl -f http://127.0.0.1:8080/healthz` checks proxy-to-API liveness. A healthy endpoint does not prove discovery, credential validity or data freshness.
 - Review `docker compose logs --tail=100` locally. Docker rotates service logs. Retain audit events separately according to site policy. Monitor free disk space and failed probes.
 - Keep the same Compose project name across upgrades. Before a change, drain users, stop writers, take a verified backup and retain the previous image versions. The launcher creates missing SQLite tables and applies schema version 1 indexes at startup. Newer schema versions are rejected.

@@ -173,6 +173,7 @@ frontend/tsconfig.node.json
 frontend/vite.config.ts
 sandbox/services/svc.py
 scripts/deploy.py
+scripts/upgrade.py
 scripts/storage.py
 UPGRADE.md
 backend/app/gcp_observer.py

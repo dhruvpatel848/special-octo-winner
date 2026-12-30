@@ -71,6 +71,7 @@ services:
       AEGIS_BIND: ${AEGIS_BIND:-127.0.0.1}
       AEGIS_ORIGIN: ${AEGIS_ORIGIN}
     volumes:
+      - ./upgrade-gate:/run/upgrade-gate:ro
       - type: bind
         source: ./tls
         target: /run/ember-tls

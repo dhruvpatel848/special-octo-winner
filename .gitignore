@@ -18,6 +18,8 @@ scroll-world/
 /*.aegis
 
 /release/
+/.ember-upgrades/
+/upgrade-gate/
 /tls/
 *.pem
 *.key

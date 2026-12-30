@@ -17,6 +17,28 @@ Use **Settings → GCP Live Enforcement** with an unrestricted local administrat
 
 For acceptance, confirm the deployment shows live dispatch disabled. Create and retire a generic checklist, reload, and inspect the global journal. Check the empty outcomes view on a clean install. Validate ticket access first with an authorized non-production change, verify its custom field independently, then disconnect. Never direct the test at a production change.
 
+## One-command Linux upgrade
+
+Run from the existing installation as its Docker operator. Requires a healthy, single-host Emberwatch ZIP deployment, standard Compose v2 project with a local named volume, Python 3.10+, Linux, Docker build access and HTTPS access to public GitHub Releases. The P3 observation ZIP is the tested starting release. Do not use on a source checkout, custom Compose deployment, host database, live enforcement deployment or token-era installation. Keep your external backup and original keys. Schedule downtime and drain users. Allow disk space for the old and new volumes, a compressed encrypted backup, temporary extraction, both builds and recovery files.
+
+For older ZIPs, obtain the standalone `upgrade.py` release asset in the installation root and verify its digest against the release before running `python3 upgrade.py --prerelease`. Subsequent versions include the launcher.
+
+```sh
+python3 scripts/upgrade.py --prerelease
+```
+
+Omit `--prerelease` for published stable releases only. The evaluation channel includes both prereleases and stable releases. Add `--check` to inspect the latest eligible release without deploying it. A push to a branch does not deploy anything. The installer trusts the public GitHub repository and checks the ZIP against GitHub's artifact digest and the release checksum. These checks are not an independent publisher signature. The first run records a release even if originally installed manually. Subsequent identical archives are skipped and older releases are refused.
+
+After a successful upgrade, optionally run `python3 scripts/upgrade.py --prerelease --daily` to install a per-user systemd timer for 03:00 server local time. Use only if this is an approved maintenance window. This requires a running user systemd manager with Docker access, a simple installation path and the same deployment configuration from the project directory and .env without shell-only overrides. No missed runs are replayed. For checks while logged out, the server administrator must configure an always-running user manager. Inspect with `systemctl --user list-timers 'emberwatch-upgrade-*'`. Disable with `python3 scripts/upgrade.py --remove-timer`. Retention is manual. Monitor disk usage before enabling scheduled upgrades.
+
+### Recovery and ownership
+
+The installer builds images first, saves the old image tags and stops both services. It writes an encrypted data.aegis archive and verifies it by unpacking and validating a fresh volume. Normal migrations run on this copy. nginx blocks API and WebSocket traffic during cutover. The installer checks the selected volume, image IDs, service health, frontend root and proxied readiness before reopening API access. The active release's Compose file pins the new external volume. **Do not overwrite this file with a stock Compose file** or a later start could select stale data. Use this launcher for subsequent upgrades.
+
+Application directories are release-managed. Keep local configuration in .env and tls. Original settings, private keys, previous files, metadata and the encrypted backup are stored in .ember-upgrades under the installation directory. The settings copies are plaintext in a private directory. Protect it as carefully as the original keys, use encrypted storage, and keep independent backups and keys separately. Successful upgrades retain the prior Docker volume and tagged images. Never prune these until independently verified and outside the rollback window.
+
+Failures before shutdown leave running services alone. Failures during replacement trigger rollback to the previous files, images and original volume. A nonzero exit still indicates the upgrade failed even when recovery succeeded. After interruption, rerun the command to recover the recorded transition before requesting another upgrade. If the launcher is missing during a file swap, run `python3 .ember-upgrades/RUN/recover.py` from the installation root using the run named in pending.json. Do not delete the journal, manually remove the gate or start another writer. If Docker, the host or the original disk is unavailable, repair that first. Check `docker compose ps`, sign-in, inventory, integrations and audit afterwards. Rollback cannot undo external effects or changes after a successful cutover. Use a clean, separate project and the disaster restore instructions for disk loss.
+
 ## Deploy and upgrade
 
 Use the organization setup guide and [HTTPS instructions](DEPLOYMENT.md#production-https). For a new dedicated host run `python scripts/deploy.py init`, secure the generated secrets, set the first administrator email and origin, then run `python scripts/deploy.py check` and `python scripts/deploy.py up`. Verify /readyz and activate the administrator with MFA. Use HTTPS before entering credentials. For an upgrade, stop the old writer, take an encrypted cold backup, retain the original integration and backup keys, and deploy against a copy of the volume first. Never initialize replacement keys over existing data.

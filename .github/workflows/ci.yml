@@ -120,6 +120,19 @@ jobs:
               npx playwright test e2e/command.spec.ts --grep policy-authorized
           done
 
+  upgrade-drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Verify Linux upgrade, maintenance gate and automatic rollback
+        run: |
+          python3 scripts/test_upgrade_unit.py
+          python3 scripts/package_release.py
+          python3 scripts/test_upgrade.py
+
   compose-smoke:
     env:
       EMBER_ADMIN_EMAIL: ci-admin@example.org

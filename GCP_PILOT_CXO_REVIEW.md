@@ -1,5 +1,14 @@
 # Emberwatch | Board decision and enterprise product review
 
+## Linux upgrade and rollback | 30 December 2026
+
+**Evaluation channel only. Google dispatch remains off.** [Operator guide](UPGRADE.md#one-command-linux-upgrade)
+
+- Operations tested the P3 ZIP in a disposable Docker project. A successful upgrade preserved a database setting and the existing environment file. During a second deployment, the drill modified the candidate value and injected an error after migration. Rollback returned to the previous volume and image versions, verified service health and read the original value. API requests returned 503 during the maintenance gate.
+- The launcher trusts GitHub's published digest and checksum, builds before shutdown and verifies the encrypted backup by unpacking it into a fresh volume. Recovery copies of settings and TLS keys require private storage. Retained images and volumes need a retention policy and independent backups.
+- The optional daily check uses the deployment account's systemd user manager. Timer generation and channel selection are unit-tested. Confirm service account availability, registry permissions, local time and maintenance approval before enabling it. A stopped user manager cannot run the timer.
+- Recovery after abrupt host loss requires the original disk and a rerun or the independent disaster recovery process. This is a single-host migration, with downtime and no reversal of upstream activity. Production cloud and partner acceptance gates remain unchanged.
+
 ## P3 evaluation | 30 December 2026
 
 **Controlled evaluation only. Keep live Google dispatch off.** Gate D deferred P3 without a feature list. This engineering pass interprets the request as progressing two explicitly deferred areas, workflow customization and support for isolated installations. It does not establish commercial expansion criteria, shared tenancy, a general automation builder or authority for autonomous cloud writes.
