@@ -1,3 +1,4 @@
+import { Updates } from './Updates'
 import { Enforcement } from './Enforcement'
 import { GcpAccounts } from './GcpAccounts'
 import {ResourceAccess} from './ResourceAccess'
@@ -19,7 +20,7 @@ import { useSession } from '@/lib/session'
 import { ProviderForm, endpoint, type Profile } from './LLMGateway'
 
 export default function Settings() {
-  const { passwords, role, authenticated, signIn, principal, production } = useSession()
+  const { passwords, role, authenticated, signIn, principal, production, scope } = useSession()
   const { system, reloadSystem } = useMission()
   const { data, error, reload } = useApi('/api/settings', ['settings', 'reset'])
   const profile = useApi<Profile>(role === 'admin' ? endpoint : null)
@@ -30,7 +31,7 @@ export default function Settings() {
     {error && <ErrorState message={error} onRetry={reload}/>}
     {production && role==='admin' && <>
       <nav aria-label="Settings sections" className="flex flex-wrap gap-2 text-sm">
-        {['Access',...(principal?.startsWith('oidc:')?[]:['Resources','SSO','Directory']),'Email','Connections','Google Cloud','Providers',...(local?['Enforcement']:[])].filter(x=>passwords||x!=='Email').map(x=>
+        {['Access',...(principal?.startsWith('oidc:')?[]:['Resources','SSO','Directory']),'Email','Connections','Google Cloud','Providers',...(local?['Enforcement']:[]),...(local&&!scope?['Updates']:[])].filter(x=>passwords||x!=='Email').map(x=>
           <button key={x} className="rounded-xl bg-ink-800 px-4 py-2 hover:text-accent" onClick={()=>document.getElementById('settings-'+x)?.scrollIntoView({block:'start'})}>{x}</button>)}
       </nav>
       <div id="settings-Access"><Users/></div>
@@ -38,6 +39,7 @@ export default function Settings() {
       {passwords&&<div id="settings-Email"><MailSettings/></div>}
       <div id="settings-Google Cloud"><GcpAccounts/></div>
       <div id="settings-Connections"><Connections/></div>
+      {local&&!scope&&<div id="settings-Updates" className="scroll-mt-6"><Updates/></div>}
     </>}
     {local && ['operator','approver','admin'].includes(role??'') && <div id="settings-Enforcement"><Enforcement/></div>}
     <div id="settings-Providers"  className="grid gap-4 xl:grid-cols-2">

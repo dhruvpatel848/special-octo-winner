@@ -40,6 +40,7 @@ backend/app/defence/storage.py
 backend/app/detection.py
 backend/app/enforcement.py
 backend/app/case_tickets.py
+backend/app/updates.py
 backend/app/case_outcomes.py
 backend/app/events.py
 backend/app/exposure.py
@@ -159,6 +160,7 @@ frontend/src/pages/Restart.tsx
 frontend/src/pages/ScopedReviews.tsx
 frontend/src/pages/ScopedWorkspace.tsx
 frontend/src/pages/Settings.tsx
+frontend/src/pages/Updates.tsx
 frontend/src/pages/SingleSignOn.tsx
 frontend/src/pages/Threats.tsx
 frontend/src/pages/Users.tsx
@@ -174,6 +176,7 @@ frontend/vite.config.ts
 sandbox/services/svc.py
 scripts/deploy.py
 scripts/upgrade.py
+scripts/upgrade_manager.py
 scripts/storage.py
 UPGRADE.md
 backend/app/gcp_observer.py

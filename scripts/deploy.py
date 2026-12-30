@@ -16,6 +16,9 @@ ENV = ROOT / ".env"
 
 
 def initialize():
+    store = ENV.parent / ".ember-upgrades"
+    store.mkdir(mode=0o700, exist_ok=True)
+    (store / "control").mkdir(mode=0o755, exist_ok=True)
     (ENV.parent / "upgrade-gate").mkdir(mode=0o755, exist_ok=True)
     (ENV.parent / "tls").mkdir(mode=0o700, exist_ok=True)
     if ENV.exists():

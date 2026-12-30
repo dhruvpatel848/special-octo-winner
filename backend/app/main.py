@@ -32,7 +32,7 @@ from .db import (
 from .defence.api import router as defence_router
 from .events import bus
 from . import read_snapshot, fix_reviews, workspace_users, identity, oidc, scim, resource_access
-from . import case_tickets, case_outcomes, gcp_accounts, enforcement, soc_workbench, gcp_archive
+from . import updates, case_tickets, case_outcomes, gcp_accounts, enforcement, soc_workbench, gcp_archive
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from .graphsvc import graph_payload
@@ -1394,6 +1394,7 @@ app.include_router(resource_access.router)
 app.include_router(gcp_accounts.router)
 app.include_router(enforcement.router)
 app.include_router(case_tickets.router)
+app.include_router(updates.router)
 app.include_router(case_outcomes.router)
 app.include_router(soc_workbench.router)
 app.include_router(fix_reviews.router)

@@ -130,8 +130,26 @@ jobs:
       - name: Verify Linux upgrade, maintenance gate and automatic rollback
         run: |
           python3 scripts/test_upgrade_unit.py
+          python3 scripts/test_upgrade_manager.py
           python3 scripts/package_release.py
           python3 scripts/test_upgrade.py
+
+  update-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.12"
+      - name: Exercise update management through the Linux browser and host service
+        run: |
+          python -m pip install PyOTP==2.12.5 playwright==1.60.0
+          python -m playwright install --with-deps chromium
+          python scripts/package_release.py
+          EMBER_UI_DRILL=1 python scripts/test_upgrade.py
 
   compose-smoke:
     env:

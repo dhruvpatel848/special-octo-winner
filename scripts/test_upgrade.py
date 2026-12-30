@@ -53,7 +53,7 @@ def upgrade(fail):
                     u.main()
         else:
             u.upgrade(release)
-u.STORE.mkdir(mode=0o700)
+u.STORE.mkdir(mode=0o700, exist_ok=True)
 os.umask(0o077)
 upgrade(False)
 volume = u.config()['volumes']['observation-data']['name']
@@ -95,7 +95,10 @@ def main():
         try:
             run(sys.executable, "scripts/deploy.py", "init")
             run(sys.executable, "scripts/deploy.py", "up")
-            run(sys.executable, "-u", "-c", DRILL, str(ZIP))
+            if os.environ.get("EMBER_UI_DRILL")=="1":
+                run(sys.executable, "-u", str(Path(__file__).resolve().with_name("test_update_ui.py")), str(ZIP))
+            else:
+                run(sys.executable, "-u", "-c", DRILL, str(ZIP))
         finally:
             run("docker", "compose", "down", "--volumes", "--rmi", "local")
             subprocess.run(["docker","volume","rm",project+"_observation-data"],capture_output=True)

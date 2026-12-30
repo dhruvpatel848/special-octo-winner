@@ -238,12 +238,15 @@ def wait_for(project, volume, images):
 
 
 def commit(state):
-    write_json(CURRENT, state["release"])
+    record = dict(state["release"])
+    if state.get("prior") and not state.get("reverse"):
+        record["previous"] = state["prior"]
+    write_json(CURRENT, record)
     GATE.unlink(missing_ok=True)
     PENDING.unlink()
 
 
-def upgrade(release):
+def upgrade(release, reverse=False):
     require(not os.environ.get("COMPOSE_FILE"), "Unset COMPOSE_FILE. Only stock ZIP deployments are supported.")
     cfg = config()
     project = cfg["name"]
@@ -296,7 +299,12 @@ def upgrade(release):
     (stage/".env").unlink()
     if (stage/"tls").is_dir():
         shutil.rmtree(stage/"tls")
+    prior = json.loads(CURRENT.read_text()) if CURRENT.exists() else {}
+    prior.pop("previous", None)
+    if prior.get("sha256")==release["sha256"]:
+        prior = {}
     state = dict(project=project, old=old, new=new, run=stamp, files=files, images=images,
+                 prior=prior, reverse=reverse,
                  existed=[name for name in files if (ROOT/name).exists()], release=release,
                  phase="backup", saved={}, candidate={})
     for service in SERVICES:
@@ -305,6 +313,10 @@ def upgrade(release):
         state["candidate"][service] = temp_project+"-"+service
         run("docker", "image", "inspect", state["candidate"][service], capture=True)
     check_running(project, old, images)
+    control = STORE/"control"
+    control.mkdir(exist_ok=True)
+    require(not control.is_symlink(), "Unexpected socket directory.")
+    control.chmod(0o755)
     GATE.parent.mkdir(exist_ok=True)
     require(not GATE.parent.is_symlink(), "Gate directory must not be a symlink.")
     GATE.parent.chmod(0o755)
@@ -386,11 +398,61 @@ WantedBy=timers.target
     print(f"Daily check enabled at 03:00 local time. Check systemctl --user status {timer.name}")
 
 
+def enable_ui():
+    """Explicitly provision the Linux manager under the existing Docker operator."""
+    require(re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(ROOT)), "Use a simple absolute installation path.")
+    require((ROOT/"scripts/upgrade_manager.py").is_file(), "Install an update-capable release first.")
+    cfg = config()
+    check_running(cfg["name"], cfg["volumes"]["observation-data"]["name"])
+    require((ROOT.stat().st_uid == os.getuid()) and not ROOT.stat().st_mode & 0o022,
+            "Use a private installation owned by the deployment account.")
+    suffix = hashlib.sha256(os.fsencode(ROOT)).hexdigest()[:12]
+    units = Path(os.environ.get("XDG_CONFIG_HOME", Path.home()/".config"))/"systemd/user"
+    old_timer = units/f"emberwatch-upgrade-{suffix}.timer"
+    require(not old_timer.exists(), "Remove the legacy CLI timer with --remove-timer before enabling UI scheduling.")
+    system = os.getuid() == 0
+    ctl = ["systemctl"] if system else ["systemctl","--user"]
+    if system:
+        units = Path("/etc/systemd/system")
+    units.mkdir(parents=True,exist_ok=True)
+    unit = units/f"emberwatch-manager-{suffix}.service"
+    marker = "# Emberwatch update manager for "+str(ROOT)
+    require(not unit.is_symlink() and (not unit.exists() or unit.read_text().startswith(marker+"\n")),
+            "A conflicting system service exists.")
+    run(*ctl,"show","--property=Version",capture=True)
+    host = STORE/"host"
+    host.mkdir(exist_ok=True)
+    for script in ("upgrade.py","upgrade_manager.py"):
+        tmp = host/(script+".new")
+        shutil.copyfile(ROOT/"scripts"/script,tmp)
+        tmp.replace(host/script)
+    unit.write_text(marker+f"""
+[Unit]
+Description=Emberwatch local update manager
+After=docker.service network-online.target
+[Service]
+Type=simple
+WorkingDirectory={ROOT}
+Environment=COMPOSE_PROJECT_NAME={cfg["name"]}
+ExecStart=/usr/bin/env python3 -u {host}/upgrade_manager.py
+UMask=0077
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy={"multi-user.target" if system else "default.target"}
+""")
+    run(*ctl,"daemon-reload")
+    run(*ctl,"enable",unit.name)
+    run(*ctl,"restart",unit.name)
+    print("Manager installed. Open Settings > Updates. Service:",unit.name)
+
+
 def main():
     import fcntl
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prerelease", action="store_true", help="Include evaluation builds")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--enable-ui", action="store_true", help="Install the Linux Settings update manager")
     mode.add_argument("--daily", action="store_true", help="Schedule a daily 03:00 check with user systemd")
     mode.add_argument("--remove-timer", action="store_true", help="Remove this installation's daily check")
     mode.add_argument("--check", action="store_true", help="Only report release availability")
@@ -403,6 +465,8 @@ def main():
     require(not STORE.is_symlink() and STORE.stat().st_mode & 0o077 == 0, "Secure .ember-upgrades with mode 700.")
     with (STORE/"lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.daily:
+            require(not (STORE/"host/upgrade_manager.py").exists(), "Use Settings to schedule updates.")
         if args.daily or args.remove_timer:
             schedule(args.prerelease, args.remove_timer)
             return
@@ -410,10 +474,15 @@ def main():
             require(not args.check, "Interrupted upgrade. Rerun without --check to recover.")
             recover()
             return
+        if args.enable_ui and (ROOT/"scripts/upgrade_manager.py").is_file() and CURRENT.exists():
+            enable_ui()
+            return
         release = latest(args.prerelease)
         if CURRENT.exists():
             prior = json.loads(CURRENT.read_text())
             if prior["sha256"] == release["sha256"]:
+                if args.enable_ui:
+                    enable_ui()
                 print("Already installed", prior["tag"])
                 return
             require((release["published"], release["id"]) > (prior["published"], prior["id"])
@@ -422,6 +491,8 @@ def main():
         if not args.check:
             signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
             upgrade(release)
+            if args.enable_ui:
+                enable_ui()
 
 
 if __name__ == "__main__":

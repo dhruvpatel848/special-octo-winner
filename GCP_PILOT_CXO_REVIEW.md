@@ -1,5 +1,11 @@
 # Emberwatch | Board decision and enterprise product review
 
+## Settings update management | 30 December 2026
+
+**Evaluation only, with live dispatch disabled.** The [operator instructions](UPGRADE.md#settings--updates) cover the one-time host service and UI. Local unrestricted administrators can request a published release, schedule a daily UTC window and revert to a recorded predecessor. The privileged part runs on the deployment host. The application has no Docker socket. Retain independent backups, pin deployment permissions and restrict access to the host manager.
+
+The host accepts fixed actions, rejects stale revisions and rechecks the selected release before installation. A previous version must remain available and compatible with current data. Downgrading to an older UI can require a host operator to reconnect management. A healthy rollback does not reverse external effects. Verify local systemd availability, user namespace settings and the maintenance window on each installation.
+
 ## Linux upgrade and rollback | 30 December 2026
 
 **Evaluation channel only. Google dispatch remains off.** [Operator guide](UPGRADE.md#one-command-linux-upgrade)
