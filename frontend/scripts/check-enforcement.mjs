@@ -41,6 +41,15 @@ from app.access import WorkspaceUser, digest
 from app.db import session_scope, Asset
 from test_gcp_pilot import intercept_google
 from archive_fixture import StorageAPI
+from app import case_tickets
+record=dict(number='ticket-001',state='-5',sys_id='a'*32,u_emberwatch_status='')
+def ticket_exchange(url,method,headers,data,timeout):
+    assert url.startswith('https://isolated.service-now.com/api/')
+    if method=='PATCH':
+        record.update(json.loads(data))
+        return {'result':{'sys_id':record['sys_id']}}
+    return {'result':[record.copy()]}
+case_tickets.exchange=ticket_exchange
 bucket = StorageAPI()
 console.dispatch_enabled=lambda:True
 console.gcp_archive.Google=lambda:bucket
@@ -140,6 +149,19 @@ try {
   await admin.getByLabel('Health monitoring project').fill('health-control')
   await button(admin,'Verify and pin destination')
   await admin.getByText('Archive verified',{exact:true}).waitFor()
+  await button(admin,'Checklists')
+  await admin.getByLabel('Checklist name').fill('Service sign-off')
+  await admin.getByLabel(/Review steps/).fill('Confirm private route\nInspect health evidence')
+  await button(admin,'Save checklist')
+  await admin.getByText('Checklist saved.').waitFor()
+  await button(admin,'Ticket sync')
+  await admin.getByLabel('ServiceNow instance URL').fill('https://isolated.service-now.com')
+  await admin.getByLabel('OAuth access token').fill(randomBytes(32).toString('hex'))
+  await button(admin,'Test and connect ServiceNow')
+  await admin.getByText('Connection tested and saved.').waitFor()
+  await admin.getByLabel('Replacement OAuth token').fill(randomBytes(32).toString('hex'))
+  await button(admin,'Test and rotate')
+  await admin.getByText('Replacement token verified.').waitFor()
   await button(admin,'New boundary')
   const choose=(label,v)=>admin.getByRole('combobox',{name:label,exact:true}).selectOption(v)
   await choose('Discovery account','discovery')
@@ -168,6 +190,7 @@ try {
   await admin.getByText('Registered',{exact:true}).waitFor()
   const ops=await login(identities.ops)
   await ops.locator('summary').first().click()
+  await ops.getByLabel('Approval checklist').selectOption({label:'Service sign-off'})
   await button(ops,'Request change')
   await ops.getByText('observing',{exact:true}).waitFor()
   await button(ops,'Verify policy and health')
@@ -175,6 +198,9 @@ try {
   for(const name of ['reviewer','owner']){
     const p=await login(identities[name])
     await p.getByLabel(/Type owned-project/).fill(project)
+    await p.getByLabel('Confirm private route').check()
+    await expect(p.getByRole('button',{name:'Approve revision'})).toBeDisabled()
+    await p.getByLabel('Inspect health evidence').check()
     await button(p,'Approve revision')
     await p.getByText(name+' · Approved',{exact:true}).waitFor()
   }
@@ -189,6 +215,13 @@ try {
   await ops.getByText('rollback verifying',{exact:true}).waitFor()
   await button(ops,'Verify policy and health')
   await ops.getByText('rolled back',{exact:true}).waitFor()
+  await button(admin,'Refresh')
+  await button(admin,'Sync ticket-001')
+  await admin.getByText(/Ticket state -5 · rolled_back/).waitFor()
+  await button(admin,'Outcomes')
+  await admin.getByText('1 verified rollback').waitFor()
+  await admin.getByText('1 evidence-backed approval').waitFor()
+  await button(admin,'Outcomes')
   await button(admin,'Emergency stop')
   await field('Stop reason','End test')
   await field('Confirm global stop','STOP')

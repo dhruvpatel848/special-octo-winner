@@ -1,5 +1,39 @@
 # Emberwatch | Board decision and enterprise product review
 
+## P2 release decision | 30 December 2026
+
+**Approve controlled evaluation. Keep Google Cloud enforcement off.** This release addresses the three competitive priorities from the 29 December integration review. The historical partner trials and production gates remain open. The observation ZIP explicitly disables Google dispatch. No production credentials, ticket writes or live cloud changes were used for validation.
+
+[Setup, operating limits and acceptance steps](UPGRADE.md#case-operations) · [Deployment](DEPLOYMENT.md) · [Independent evidence](GCP_EVIDENCE.md)
+
+### Product and operational review
+
+| Perspective | Shipped and exercised | Remaining work before production acceptance |
+| --- | --- | --- |
+| Product and customer | Settings supports on-demand ServiceNow change updates. The admin can test and rotate an OAuth token, publish the current case ID and status to a dedicated field, then see the state returned by ServiceNow. | Validate a dedicated field, ACLs and token expiry against a customer test instance. The initial probe only tests table access. The first sync verifies the actual write. Scheduled synchronization, inbound webhooks and other ticket systems are outside this release. |
+| Security and cloud | The application encrypts the token, restricts sync to unrestricted administrators and records intent and outcome. A changed destination, ambiguous lookup, foreign field value or stale case blocks a confirmed sync. Retrying reads the field before writing. A cold restore clears the connector and receipts. Ticket state has no authority over approvals or dispatch. | A remote update and a local receipt cannot commit atomically. Reconcile uncertain responses, give the field one exclusive writer and rotate the service credential. Disconnect does not erase the remote field. All prior live Google gates still apply. |
+| SOC lead | Operators may attach a reusable checklist. Cases retain the original steps after template retirement. Every approver must independently confirm the pinned steps. The signed journal supplies time to final approval, actor handoffs, verified changes, rejections, holds and time to verified rollback. | A checklist is optional process guidance. It does not replace policy or prove a human inspected evidence. An actor change is a handoff proxy. The medians measure console activity, not full outage duration. |
+| CTO and operations | Reports compare journal events with current case state before returning all-history medians and the newest 50 cases. Single-host restart preserved checklists and blocked a second cooperating writer. | Reporting scans the journal. Benchmark on a customer-sized history before promising response times. Multi-host failover and a sustained service level remain unproven. |
+| Commercial | The product now records measurements needed for comparison. | Run equivalent cases with analysts on Falcon Next-Gen SIEM and Cortex XSIAM. There are no head-to-head results or claims of parity. |
+
+### Validation of the P2 ZIP
+
+- 302 backend tests passed with temporary PostgreSQL databases. Six deployment tests passed including a 128 MiB encrypted restore. The production frontend built successfully.
+- The browser used real application sessions and local persistence. It tested creating a checklist, connecting and rotating the ticket credential, separate operator and dual approver decisions, disabled approval with missing steps, simulated enforcement, failed health, verified fallback, ticket readback, outcome reporting, emergency stop, retirement and re-enrollment review. Google and ServiceNow responses were intercepted. Additional API tests exercised access denial, stale inputs, lost responses, duplicate prevention, integrity checks and rejection.
+- The 179-file ZIP matched the packaged source files and passed archive and checksum checks. A clean HTTPS Compose installation verified MFA, authenticated WebSockets, disabled dispatch, an unconfigured ticket connection, empty reports and checklist persistence after forced restart. Benchmark records lived only in temporary volumes.
+
+| HTTPS test from packaged source | First completed run | Repeat |
+| --- | ---: | ---: |
+| Successful reads across 4, 20 and 50 clients | 1,596 / 1,596 | 1,650 / 1,650 |
+| Overall p95 at 50 clients | 813 ms | 338 ms |
+| Alerts p95 at 50 clients | 1,362 ms | 272 ms |
+| Concurrent Workbench reads / p95 | 133 / 219 ms | 140 / 125 ms |
+| Forced restart through post-restart checks | 6.83 s | 6.62 s |
+
+Both completed runs blocked the second writer and confirmed that dispatch stayed off. An intervening deployment timed out waiting for backend readiness before measurement. The same package passed a fresh retry. The timeout cause is unresolved. Collect host and container diagnostics on recurrence. These short mixed-load tests do not establish a latency or uptime guarantee.
+
+Archive SHA-256 `80789cb539f149450da690dddc0bc52e83f995c7dcf463ef331e35e32744ee52`. To reproduce in a disposable environment, run the repository's Product validation workflow and use `python scripts/load_release.py` with the ZIP and checksum under `release/`. This benchmark creates an isolated Compose project and deliberately stops its backend. Never use a customer volume.
+
 ## P1 release decision | 30 December 2026
 
 **Approve isolated evaluation with live dispatch disabled. Hold production enforcement.** This update covers the current three P1 workstreams defined in the 29 December integration review. Older roadmap tables remain historical. The shipped Docker profile explicitly turns off Google writes, including live recovery and provider fencing. No GCP credentials or target were supplied. All cloud responses used for enforcement testing were intercepted.

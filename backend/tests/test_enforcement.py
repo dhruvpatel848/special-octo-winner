@@ -20,6 +20,59 @@ from test_oidc import provider
 BASE = "/api/enforcement"
 
 
+def test_reusable_approval_checklists(client, setup, monkeypatch):
+    actors, body, f = setup
+    monkeypatch.setattr(console, "dispatch_enabled", lambda: False)
+    first, _, call = exercise(client, setup)
+    first("owner", "reject", reason="Reopen with change checks")
+    data = {"name":"Service review", "steps":["Check ticket", "Check recovery owner"]}
+    call("ops", "/templates", data, 403)
+    call("owner", "/templates", data, 403)
+    for steps in ([], [" "], ["a", " A "], ["a\nb"], ["X"*161], [str(i) for i in range(13)]):
+        call("admin", "/templates", {**data, "steps":steps}, 422)
+    template = call("admin", "/templates", data)
+    call("admin", "/templates", {**data, "name":" SERVICE Review "}, 409)
+    def state(who):
+        return client.get(BASE, headers=actors[who]).json()
+    assert state("admin")["can_manage"] and not state("ops")["can_manage"]
+    assert state("ops")["templates"] == [template]
+    assert state("other")["templates"] == []
+    def start(status=200):
+        return call("ops", "/step", dict(scope=body["scope"], action="request", template_id=template["id"]), status)
+    case = start()
+    assert case["checklist"] == template
+    def decide(who, status=200, **extra):
+        return call(who, "/step", dict(scope=body["scope"], case_id=case["id"],
+            confirm=body["project"], revision=f.compute.revision, action="approve", **extra), status)
+    call("owner", "/step", dict(scope=body["scope"], action="reject", case_id=case["id"], reason="Retry"))
+    case = start()
+    retire = f"/templates/{template['id']}/retire"
+    call("security", retire, {}, 403)
+    call("admin", retire, {})
+    call("admin", retire, {}, 409)
+    replacement = call("admin", "/templates", {**data, "steps":["Other"]})
+    console.migrate()
+    assert state("ops")["templates"] == [replacement]
+    assert state("owner")["scopes"][0]["case"]["checklist"] == template
+    f.policy.publish(case, f.rehearsal.now[0], f.compute.revision, value=True, labels={"private_route":"primary"})
+    f.health.publish(case, f.rehearsal.now[0], f.compute.revision, value=True,
+                     labels={"fallback_ready":"true","fallback_route":"fallback"})
+    call("ops", "/step", dict(scope=body["scope"], action="verify", case_id=case["id"]))
+    for steps in ([], data["steps"][:1], data["steps"][::-1], replacement["steps"]):
+        decide("security", 409, attested=steps)
+    assert decide("security", attested=data["steps"])["status"] == "observing"
+    decide("owner", 409)
+    assert decide("owner", attested=data["steps"])["status"] == "authorized"
+    audit = client.get(BASE+"/audit", headers=actors["admin"]).json()["events"]
+    assert {entry["actor"] for entry in audit if entry["event"] == "approve"
+            and entry["data"]["event"]["attested"] == data["steps"]} == {"security","owner"}
+    call("ops", "/step", dict(scope=body["scope"], action="execute", case_id=case["id"],
+                               confirm=body["project"], revision=f.compute.revision), 409)
+    call("owner", "/step", dict(scope=body["scope"], action="reject", case_id=case["id"], reason="Done"))
+    start(409)
+    assert not f.compute.requests
+
+
 @pytest.fixture
 def setup(google_api, provider, resources, monkeypatch, tmp_path):
     f = google_api

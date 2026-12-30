@@ -5,11 +5,12 @@ import hmac
 import json
 import os
 import time
+from typing import Annotated
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request
 from google.oauth2.service_account import Credentials
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, ValidationError
 
 from . import gcp_archive, gcp_live, gcp_pilot as pilot, identity, resource_access
 from .access import BrowserSession, WorkspaceUser, access, digest
@@ -60,7 +61,10 @@ def migrate():
         db.execute("INSERT OR IGNORE INTO control VALUES(1,0)")
         db.execute("""CREATE TABLE IF NOT EXISTS journal(
             seq INTEGER PRIMARY KEY, scope TEXT, recorded REAL, actor TEXT, event TEXT, data TEXT, signature TEXT)""")
-        for table in ("journal", "boundaries", "retired", "gcp_pilot_audit"):
+        db.execute("""CREATE TABLE IF NOT EXISTS review_templates(
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, steps TEXT NOT NULL)""")
+        db.execute("CREATE TABLE IF NOT EXISTS review_retired(id TEXT PRIMARY KEY)")
+        for table in ("journal", "boundaries", "retired", "gcp_pilot_audit", "review_templates", "review_retired"):
             for action in ("UPDATE", "DELETE"):
                 db.execute(f"""CREATE TRIGGER IF NOT EXISTS prevent_{table}_{action} BEFORE {action}
                     ON {table} BEGIN SELECT RAISE(ABORT, 'Append-only record'); END""")
@@ -255,7 +259,65 @@ def visible(plan, user):
             and allowed(user, plan["asset"], "approvals" if user.role == "approver" else "remediation"))
 
 
+ReviewItem = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+
+
+class Checklist(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=64)
+    steps: list[ReviewItem] = Field(min_length=1, max_length=12)
+
+
+def current_templates(db):
+    return [{"id":row["id"], "name":row["name"], "steps":json.loads(row["steps"])}
+            for row in db.execute("""SELECT * FROM review_templates
+                WHERE id NOT IN (SELECT id FROM review_retired) ORDER BY name COLLATE NOCASE""")]
+
+
+@router.post("/templates")
+def create_template(body: Checklist, request: Request):
+    actor = admin(request)
+    if any(not value.isprintable() for value in [body.name, *body.steps]):
+        raise HTTPException(422, "Use one line of visible text per step and name.")
+    if len({item.casefold() for item in body.steps}) != len(body.steps):
+        raise HTTPException(422, "Each step must be distinct.")
+    template = {"id":str(uuid.uuid4()), **body.model_dump()}
+    with storage().transaction() as db:
+        verify_chain(db)
+        current = current_templates(db)
+        if len(current) >= 50 or any(t["name"].casefold() == body.name.casefold() for t in current):
+            raise HTTPException(409, "Choose a unique name and keep at most 50 active checklists.")
+        db.execute("INSERT INTO review_templates VALUES(?,?,?)",
+                   (template["id"], body.name, json.dumps(body.steps)))
+        record(db, "", actor.principal, "template_created", template)
+    return template
+
+
+@router.post("/templates/{template_id}/retire")
+def retire_template(template_id: str, request: Request):
+    actor = admin(request)
+    with storage().transaction() as db:
+        verify_chain(db)
+        if not any(t["id"] == template_id for t in current_templates(db)):
+            raise HTTPException(409, "Checklist unavailable. Refresh the template list.")
+        db.execute("INSERT INTO review_retired VALUES(?)", (template_id,))
+        record(db, "", actor.principal, "template_retired", {"id":template_id})
+    return {"retired":template_id}
+
+
+class ReviewDecision(pilot.RevisionEvent):
+    attested: list[ReviewItem] = Field(max_length=12)
+
+
 class ConsolePilot(pilot.Pilot):
+    def prepare_case(self, db, case):
+        if self.template_id:
+            template = next((t for t in current_templates(db) if t["id"] == self.template_id), None)
+            if not template:
+                raise HTTPException(409, "Checklist unavailable. Refresh and choose an active checklist.")
+            case["checklist"] = template
+        return case
+
     def save(self, db, scope, case):
         super().save(db, scope, case)
         if case["status"] in ("verifying", "rollback_verifying") and not case["proofs"]:
@@ -271,7 +333,8 @@ class ConsolePilot(pilot.Pilot):
                 raise HTTPException(409, "Pinned evidence destination changed.")
         require_archive()
 
-    def __init__(self, plan, request):
+    def __init__(self, plan, request, template_id=""):
+        self.template_id = template_id
         self.plan = plan
         self.request = request
         self.actor = request.state.principal
@@ -342,6 +405,12 @@ class ConsolePilot(pilot.Pilot):
     def authorize_or_claim(self, db, scope, case, role, event, now):
         if not self.plan.get("monitoring"):
             raise HTTPException(409, "Legacy scope lacks independent monitoring.")
+        opened = db.execute("""SELECT detail FROM gcp_pilot_audit
+            WHERE scope=? AND case_id=? AND kind='opened'""", (scope.id, case["id"])).fetchone()
+        if not opened or json.loads(opened[0]).get("checklist") != case.get("checklist"):
+            raise HTTPException(409, "Review requirements differ from the original request.")
+        if event.kind == "approve" and getattr(event, "attested", []) != case.get("checklist", {}).get("steps", []):
+            raise HTTPException(409, "Review and confirm every checklist step for this request.")
         check_members(self.plan)
         super().authorize_or_claim(db, scope, case, role, event, now)
         if event.kind == "claim":
@@ -432,7 +501,8 @@ def register(body: Registration, request: Request):
 def state(request: Request):
     actor = member(request)
     choices = []
-    if actor.role == "admin" and resource_access.resolve(actor) is None:
+    can_manage = actor.role == "admin" and resource_access.resolve(actor) is None
+    if can_manage:
         with session_scope() as db:
             choices = [{"name": u.principal, "role": u.role} for u in db.query(WorkspaceUser)
                        if u.role in ("approver","operator") and active_user(db,u.principal)]
@@ -447,7 +517,7 @@ def state(request: Request):
             plan = decrypt(row)
             if not visible(plan, actor):
                 continue
-            item = db.execute("SELECT case_data FROM gcp_pilot_case WHERE scope=? ORDER BY created_at DESC LIMIT 1",
+            item = db.execute("SELECT case_data FROM gcp_pilot_case WHERE scope=? ORDER BY rowid DESC LIMIT 1",
                               (row["id"],)).fetchone()
             stopped = db.execute("SELECT stopped FROM gcp_pilot_scope WHERE id=?", (row["id"],)).fetchone()[0]
             scopes.append({"review":public(plan), "case":json.loads(item[0]) if item else None, "stopped":bool(stopped)})
@@ -458,8 +528,10 @@ def state(request: Request):
             pending=[item for item in pending if lifecycle_access(actor, decrypt(db.execute(
                 "SELECT * FROM boundaries WHERE id=?",(item["scope"],)).fetchone()) if item["scope"] else None)]
         return {"frozen":frozen(db), "scopes":scopes, "choices":choices, "pending":pending,
+                "templates":current_templates(db) if can_manage or (actor.role=="operator" and scopes) else [],
+                "can_manage":can_manage,
                 "live":dispatch_enabled(),
-                "archive":gcp_archive.status(db) if actor.role=="admin" and resource_access.resolve(actor) is None else None}
+                "archive":gcp_archive.status(db) if can_manage else None}
 
 
 @router.get("/audit")
@@ -487,6 +559,8 @@ class Step(BaseModel):
     revision: str = Field(default="", max_length=128)
     confirm: str = Field(default="", max_length=100)
     reason: str = Field(default="", max_length=240)
+    template_id: str = Field(default="", max_length=36)
+    attested: list[ReviewItem] = Field(default_factory=list, max_length=12)
 
 
 @router.post("/step")
@@ -508,7 +582,9 @@ def step(body: Step, request: Request):
             raise HTTPException(403,"Named approver required.")
     elif role != "operator" or actor.role != "operator":
         raise HTTPException(403,"Named operator required.")
-    runner = ConsolePilot(plan, request)
+    if (body.template_id and action != "request") or (body.attested and action != "approve"):
+        raise HTTPException(422, "Select a checklist on request and attest only when approving.")
+    runner = ConsolePilot(plan, request, body.template_id)
     scope = runner.scope
     cid = body.case_id
     with runner.storage.transaction() as db:
@@ -541,8 +617,11 @@ def step(body: Step, request: Request):
     if body.confirm != scope.project:
         raise HTTPException(409,"Confirm the exact project ID.")
     try:
-        event = pilot.RevisionEvent(kind="approve" if action=="approve" else "claim",
-                                    revision=body.revision,confirm_project=body.confirm)
+        if action == "approve":
+            event = ReviewDecision(kind="approve", revision=body.revision, confirm_project=body.confirm,
+                                   attested=body.attested)
+        else:
+            event = pilot.RevisionEvent(kind="claim", revision=body.revision, confirm_project=body.confirm)
     except ValidationError:
         raise HTTPException(422, "Provide the reviewed policy revision and project.") from None
     if action=="approve":

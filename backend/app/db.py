@@ -298,8 +298,9 @@ class Setting(Base):
 def init_db() -> None:
     from .access import access
     if access.production:
-        from . import enforcement, gcp_accounts, soc_workbench  # register additive integration tables
+        from . import case_tickets, enforcement, gcp_accounts, soc_workbench  # register additive integration tables
         enforcement.migrate()
+        case_tickets.migrate()
     Base.metadata.create_all(engine)
     if access.production and engine.name=="sqlite":
         from .read_snapshot import install_revisions

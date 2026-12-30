@@ -1,4 +1,5 @@
 import {useEffect, useState} from 'react'
+import {CaseOperations, type Checklist} from './CaseOperations'
 import {ShieldCheck, RefreshCw, OctagonX, History, ChevronRight} from 'lucide-react'
 import {api, useApi} from '@/lib/api'
 import {useSession} from '@/lib/session'
@@ -140,7 +141,7 @@ function Audit({scope}:{scope:string}){
   </section>
 }
 
-function BoundaryRow({item,refresh,frozen,live}:{item:any,refresh:()=>void,frozen:boolean,live:boolean}){
+function BoundaryRow({templates,item,refresh,frozen,live}:{templates:Checklist[],item:any,refresh:()=>void,frozen:boolean,live:boolean}){
   const {role,principal}=useSession()
   const {review:r,case:c,stopped}=item
   const [audit,show]=useState(false)
@@ -148,6 +149,11 @@ function BoundaryRow({item,refresh,frozen,live}:{item:any,refresh:()=>void,froze
   const [reason,explain]=useState('')
   const [busy,wait]=useState(false)
   const [error,fail]=useState('')
+  const [template,setTemplate]=useState('')
+  const [checks,setChecks]=useState<string[]>([])
+  useEffect(()=>{setChecks([]);type('');explain('')},[c?.id,c?.proofs.policy_read?.revision])
+  const checklist:Checklist|undefined=c?.checklist
+  const steps=checklist?.steps??[]
   const s=c?.status
   const revision=c?.proofs.policy_read?.revision
   const seat=principal===r.members.security?'security':'owner'
@@ -158,7 +164,10 @@ function BoundaryRow({item,refresh,frozen,live}:{item:any,refresh:()=>void,froze
   async function act(action:string){
     fail('');wait(true)
     try{
-      await post('/step',{scope:r.scope.id,action,confirm,reason,revision:revision??'',case_id:c?.id??''})
+      await post('/step',{scope:r.scope.id,action,confirm,reason,
+        template_id:action==='request'?template:'',
+        attested:action==='approve'?steps.filter(step=>checks.includes(step)):[],
+        revision:revision??'',case_id:c?.id??''})
       type('');explain('')
     }catch(e){fail((e as Error).message)}finally{wait(false);refresh()}
   }
@@ -183,11 +192,27 @@ function BoundaryRow({item,refresh,frozen,live}:{item:any,refresh:()=>void,froze
         {['verifying','rollback_verifying'].includes(s)&&<p className={muted}>Collect fresh samples at least 30 seconds after the change, then verify both sources.</p>}
       </>}
       <fieldset disabled={busy} className="space-y-3">
+        {operator&&active&&(!c||s==='cancelled')&&templates.length>0&&<>
+          <label className="grid gap-1 text-sm">Approval checklist
+            <Select value={template} onChange={e=>setTemplate(e.target.value)}>
+              <option value="">Standard approval only</option>
+              {templates.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
+            </Select>
+          </label>
+          <ol className="list-inside list-decimal text-sm text-ink-300">{templates.find(t=>t.id===template)?.steps.map(step=><li key={step}>{step}</li>)}</ol>
+        </>}
+        {checklist&&<div className="space-y-2 rounded-xl bg-ink-800 p-4">
+          <h4 className="font-medium">{checklist.name}</h4>
+          {steps.map(step=><label key={step} className="flex items-start gap-2 break-all text-sm">
+            {needsConfirm&&!operator?<input type="checkbox" className="mt-1 accent-orange-500" checked={checks.includes(step)}
+              onChange={e=>setChecks(e.target.checked?[...checks,step]:checks.filter(s=>s!==step))}/>:<span>•</span>}{step}
+          </label>)}
+        </div>}
         {needsConfirm&&<label className="grid gap-1 text-sm">Type {r.scope.project} to confirm this revision and its private recovery plan<Input value={confirm} onChange={e=>type(e.target.value)}/></label>}
         <div className="flex flex-wrap gap-2">
           {operator&&active&&(!c||s==='cancelled')&&<Button onClick={()=>act('request')}>Request change</Button>}
           {operator&&(reviewing||['verifying','rollback_verifying','rollback_available'].includes(s))&&<Button variant="secondary" onClick={()=>act('verify')}>Verify policy and health</Button>}
-          {needsConfirm&&<Button variant={operator?'danger':'default'} disabled={confirm!==r.scope.project} onClick={()=>act(!operator?'approve':s==='authorized'?'execute':'recover')}>{!operator?'Approve revision':s==='authorized'?'Execute live restriction':'Apply private fallback'}</Button>}
+          {needsConfirm&&<Button variant={operator?'danger':'default'} disabled={confirm!==r.scope.project||(!operator&&steps.some(step=>!checks.includes(step)))} onClick={()=>act(!operator?'approve':s==='authorized'?'execute':'recover')}>{!operator?'Approve revision':s==='authorized'?'Execute live restriction':'Apply private fallback'}</Button>}
           {retry&&<><Input aria-label="Confirm project for dispatch retry" placeholder={r.scope.project} value={confirm} onChange={e=>type(e.target.value)}/><Button variant="danger" disabled={confirm!==r.scope.project} onClick={()=>act('retry')}>Retry live dispatch</Button></>}
           {operator&&['applying','rolling_back'].includes(s)&&c?.dispatch_grant===c?.grant?.id&&<Button onClick={()=>act('reconcile')}>Reconcile by readback</Button>}
           {live&&role==='admin'&&frozen&&c?.dispatch_grant&&<Button variant="danger" onClick={()=>act('fence')}>Retry provider fence</Button>}
@@ -307,6 +332,7 @@ export function Enforcement(){
         <Button variant="danger" disabled={busy||confirm!=='STOP'||!reason.trim()} onClick={stop}>Stop all dispatch</Button>
       </div>}
       {message&&<p role="status">{message}</p>}
+      {admin&&data?.can_manage&&<CaseOperations data={data} reload={reload}/>}
       {admin&&data&&<Archive state={data.archive} reload={reload}/>}
       {audit&&<Audit scope=""/>}
       {data?.frozen&&<p role="alert" className="text-warn">Global emergency stop is active. New requests and execution are blocked.</p>}
@@ -314,7 +340,7 @@ export function Enforcement(){
       {data&&!data.scopes.length&&<p className={muted}>No assigned boundaries. No GCP changes are enabled for this account.</p>}
       {data&&!data.live&&<p className="text-amber-200">Live dispatch disabled by deployment. Reviews cannot change Google Cloud.</p>}
       {data&&<Lifecycle data={data} admin={admin} reload={()=>void reload()}/>}
-      {data?.scopes.map((item:any)=>item.review.retired?<p key={item.review.scope.id} className={muted}>{item.review.scope.id} · Retired</p>:<BoundaryRow key={item.review.scope.id} item={item} live={data.live} frozen={data.frozen} refresh={()=>void reload()}/>)}
+      {data?.scopes.map((item:any)=>item.review.retired?<p key={item.review.scope.id} className={muted}>{item.review.scope.id} · Retired</p>:<BoundaryRow templates={data.templates} key={item.review.scope.id} item={item} live={data.live} frozen={data.frozen} refresh={()=>void reload()}/>)}
     </CardBody>
   </Card>
 }

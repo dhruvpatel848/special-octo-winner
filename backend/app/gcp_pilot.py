@@ -208,6 +208,10 @@ class Pilot:
             if not start <= now < end:
                 deny("Outside enrolled change window")
 
+    def prepare_case(self, db, case):
+        """Allow workspace adapters to pin review requirements in the opening transaction."""
+        return case
+
     def start(self, scope):
         with self.storage.transaction() as db:
             self.check_running(db, scope)
@@ -230,6 +234,7 @@ class Pilot:
                 writer, policy, health = self.integrations[scope.id]
                 case["review"] = {**writer.review(), "policy_reader": policy.transport.account,
                                   "health_reader": health.transport.account}
+            case = self.prepare_case(db, case)
             db.execute("INSERT INTO gcp_pilot_case VALUES (?, ?, ?, ?, ?)",
                        (case["id"], scope.id, case["status"], now, json.dumps(case)))
             self.audit(db, scope, case["id"], "requester", "opened", case)

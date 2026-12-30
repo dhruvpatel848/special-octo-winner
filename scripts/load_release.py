@@ -189,6 +189,12 @@ def exercise(root, run):
         in admin.get(ORIGIN + "/", timeout=5).headers["Strict-Transport-Security"]
     )
     print("TLS and authenticated WSS OK")
+    base = "/api/enforcement"
+    assert not call(admin, base)["live"]
+    assert not call(admin, base + "/tickets")["configured"]
+    assert call(admin, base + "/outcomes")["total"] == 0
+    template = call(admin, base + "/templates", dict(name="Recovery check", steps=["Check health"]))
+    assert call(admin, base)["templates"] == [template]
     run(
         "docker",
         "compose",
@@ -246,6 +252,12 @@ def exercise(root, run):
     assert call(admin,"/readyz")["status"]=="ready"
     assert call(admin,"/api/soc/workbench?alert_id=perf-0")["facts"]["inventory"]
     assert not call(admin,"/api/enforcement")["live"]
+    assert call(admin, base)["templates"] == [template]
+    call(admin, base + "/templates/" + template["id"] + "/retire", {})
+    assert not call(admin, base)["templates"]
+    assert not call(admin, base + "/tickets")["configured"]
+    assert call(admin, base + "/outcomes")["total"] == 0
+    print("Checklist persistence, retirement, ticket and outcome checks passed")
     print("Single-host writer recovery seconds",round(time.monotonic()-start,2))
 
 

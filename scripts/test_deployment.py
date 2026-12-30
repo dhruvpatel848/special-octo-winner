@@ -155,6 +155,8 @@ class DeploymentTests(unittest.TestCase):
             db.close()
             db=sqlite3.connect(root/"gcp-console.db")
             db.executescript("CREATE TABLE control(frozen INTEGER); INSERT INTO control VALUES(0);"
+                             "CREATE TABLE ticket_connector(payload TEXT); INSERT INTO ticket_connector VALUES('old');"
+                             "CREATE TABLE ticket_receipt(scope TEXT); INSERT INTO ticket_receipt VALUES('old');"
                              "CREATE TABLE gcp_pilot_scope(stopped INTEGER); INSERT INTO gcp_pilot_scope VALUES(0);")
             db.close()
             key=Fernet.generate_key()
@@ -178,6 +180,8 @@ class DeploymentTests(unittest.TestCase):
                         actual.update(block)
                     self.assertEqual(digest.digest(),actual.digest())
                 db=sqlite3.connect(target/"gcp-console.db")
+                for table in ("ticket_connector","ticket_receipt"):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0],0)
                 self.assertEqual(db.execute("SELECT frozen,stopped FROM control,gcp_pilot_scope").fetchone(),(1,1))
                 db.close()
                 bad=Path(wd)/"incomplete"

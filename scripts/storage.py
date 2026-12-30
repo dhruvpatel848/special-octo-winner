@@ -135,6 +135,10 @@ def restore(root, src, key):
         console = Path(wd) / "gcp-console.db"
         if console.is_file():
             with closing(sqlite3.connect(console)) as db, db:
+                # Reconnect explicitly after restore to avoid posting to an old customer instance.
+                for table in ("ticket_connector", "ticket_receipt"):
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
+                        db.execute(f"DELETE FROM {table}")
                 db.execute("UPDATE control SET frozen=1")
                 db.execute("UPDATE gcp_pilot_scope SET stopped=1")
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='lifecycle'").fetchone():

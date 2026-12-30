@@ -39,6 +39,8 @@ backend/app/defence/sandbox.py
 backend/app/defence/storage.py
 backend/app/detection.py
 backend/app/enforcement.py
+backend/app/case_tickets.py
+backend/app/case_outcomes.py
 backend/app/events.py
 backend/app/exposure.py
 backend/app/factory_harness.py
@@ -144,6 +146,7 @@ frontend/src/pages/Dashboard.tsx
 frontend/src/pages/Defence.tsx
 frontend/src/pages/DirectorySync.tsx
 frontend/src/pages/Enforcement.tsx
+frontend/src/pages/CaseOperations.tsx
 frontend/src/pages/Evidence.tsx
 frontend/src/pages/GcpAccounts.tsx
 frontend/src/pages/Graph.tsx

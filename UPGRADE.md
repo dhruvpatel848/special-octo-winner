@@ -2,7 +2,20 @@
 
 The workspace requires [independent publishers and verified retention](GCP_EVIDENCE.md) before live dispatch. Follow that guide before enrollment.
 
-This build starts without Google credentials, enrolled policies or an active model connection. The packaged application **can write to Google Cloud after enrollment and approval**. Host write settings do not govern this console. Keep the installation in observation mode by withholding delegation and leaving Enforcement unconfigured. Never enroll production resources.
+This build starts without Google credentials, enrolled policies or an active model connection. The supplied Compose profile explicitly sets `EMBER_GCP_DISPATCH` to **off**. Enrollment, votes, ticket updates and stop recovery cannot enable Google writes. Keep this setting off. Do not enroll production resources.
+
+## Case operations
+
+Startup adds checklist, retirement, connector and receipt tables to the console database. Older cases continue under their original review rules. Back up the volume before upgrading. Restoring a cold backup removes the ServiceNow connection and cached receipts, preserves the signed history and freezes Google changes.
+
+Use **Settings → GCP Live Enforcement** with an unrestricted local administrator.
+
+1. In **Checklists**, enter a unique name and up to 12 distinct review steps, one per line. Keep instructions generic because operators with assigned boundaries share this library. Never include credentials or customer records. An operator may choose a checklist when requesting a change. The request keeps a snapshot even after retirement. Each reviewer must confirm every selected step and the target before approval. Standard approval remains available without an extra checklist.
+2. For optional **Ticket sync**, provision a dedicated plain text field such as `u_emberwatch_status` of at least 100 characters on ServiceNow change_request. Use a service identity allowed to read number, sys_id, state and that field, and update only that field. Supply https://INSTANCE.service-now.com using your lowercase instance name, field and OAuth access token. The connection test checks table access. It does not prove field permissions. Tokens are encrypted with the integration key. Use **Test and rotate** before expiry. Disconnect to change destinations.
+3. Use the unique change number as the boundary authorization reference. After requesting a change, review the destination and select **Sync** on that case. This deliberately sends the latest case ID and status to ServiceNow even when Google dispatch is off. It verifies the field by reading it back and shows the numeric ticket state. This is an explicit, on-demand exchange. It never imports approvals, modifies ticket workflow state or closes cases. Keep the field exclusive to this workspace. If a request times out, check the journal and retry to reconcile. If the case changed, refresh before retrying. To avoid stale state, sync again after each decision and before retirement.
+4. **Outcomes** verifies the local journal against current cases and shows all-history medians with the 50 newest cases. Approval time runs from opening until the final evidence-backed vote. Handoffs count principal changes on completed workflow events. Recovery runs from rollback availability to verified rollback. Negative or missing intervals are excluded. Zero handoffs is valid. These figures describe console activity and do not measure the full incident or customer service outage.
+
+For acceptance, confirm the deployment shows live dispatch disabled. Create and retire a generic checklist, reload, and inspect the global journal. Check the empty outcomes view on a clean install. Validate ticket access first with an authorized non-production change, verify its custom field independently, then disconnect. Never direct the test at a production change.
 
 ## Deploy and upgrade
 
