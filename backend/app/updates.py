@@ -65,6 +65,7 @@ class State(BaseModel):
     available: Tag | None
     rollback: str | None
     checked: float | None
+    checked_preview: bool = False
     schedule: Timer
     job: Event | None
     revision: int = Field(ge=0)

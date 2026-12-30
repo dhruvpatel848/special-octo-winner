@@ -70,7 +70,7 @@ class Manager:
     def view(self):
         installed = current()
         candidate = self.data["candidate"] or {}
-        return dict(online=True, current=installed.get("tag"), rollback=(installed.get("previous") or {}).get("tag"),
+        return dict(online=True, checked_preview=self.data.get("preview",False), current=installed.get("tag"), rollback=(installed.get("previous") or {}).get("tag"),
                     available=candidate.get("tag") if self.data.get("baseline")==installed.get("sha256") else None,
                     **{k:self.data[k] for k in ("revision","schedule","checked","job","history")})
 
@@ -88,7 +88,9 @@ class Manager:
                 return {"error":"Host recovery required. Contact the installation owner."}
             if action=="schedule":
                 self.data["schedule"] = {k:req[k] for k in ("enabled","hour","minute","preview")}
-                self.event(action,actor,"succeeded","Daily checks saved." if req["enabled"] else "Automatic updates disabled.")
+                channel = "including prereleases" if req["preview"] else "stable releases only"
+                detail = f"Daily at {req['hour']:02d}:{req['minute']:02d} UTC, {channel}."
+                self.event(action,actor,"succeeded",detail if req["enabled"] else "Automatic updates disabled.")
                 return self.view()
             if action in ("rollback","upgrade"):
                 expected = view["rollback" if action=="rollback" else "available"]
@@ -121,7 +123,7 @@ class Manager:
                     candidate = u.latest(preview)
                     selection = candidate if newer(candidate,installed) else None
                     with self.lock:
-                        self.data.update(checked=time.time(),baseline=installed.get("sha256"))
+                        self.data.update(checked=time.time(),baseline=installed.get("sha256"),preview=preview)
                         if action=="check":
                             self.data.update(candidate=selection,preview=preview)
                     message = "Available release " + selection["tag"] if selection else "No newer release in this channel."
@@ -133,6 +135,12 @@ class Manager:
                     message = "Installation failed. Inspect host logs and verify the previous version before retrying."
                     u.upgrade(selection, reverse=action=="rollback")
                     message = "Healthy on " + selection["tag"] + (". Automatic updates paused." if action=="rollback" else ".")
+                result = "succeeded"
+        except u.NoRelease:
+            if action in ("check","scheduled"):
+                with self.lock:
+                    self.data.update(checked=time.time(),preview=preview)
+                message = "No releases published for this channel."
                 result = "succeeded"
         except Exception as exc:
             print("Update failed", type(exc).__name__, flush=True)

@@ -11,7 +11,7 @@ const endpoint = '/api/integrations/updates'
 type Schedule = {enabled:boolean, hour:number, minute:number, preview:boolean}
 type Job = {action:string, status:'running'|'failed'|'succeeded', at:number, message:string}
 type Report = {
-  online:boolean, current:string|null, available:string|null, rollback:string|null,
+  online:boolean, checked_preview:boolean, current:string|null, available:string|null, rollback:string|null,
   checked:number|null, schedule:Schedule, job:Job|null, revision:number,
   history:Array<Job & {actor:string}>
 }
@@ -128,7 +128,8 @@ export function Updates(){
 
   const job = report?.job
   const disabled = working||pending||reconnecting
-  const available = report?.available!==report?.current && report?.available
+  const checkedChannel = report?.checked_preview===preview
+  const available = checkedChannel && report?.available!==report?.current && report?.available
   const back = confirm?.action==='rollback'
   return <Card>
     <CardHeader title="Software updates" icon={<PackageCheck/>} subtitle="Manage the Emberwatch release on this host."
@@ -159,13 +160,13 @@ export function Updates(){
           <fieldset disabled={disabled||!!confirm} className={panel}>
             <div className="grid gap-3 sm:grid-cols-2">
               <div><p className={hint}>Installed release</p><p className="mt-1 break-all text-base font-semibold">{report.current||'Version unrecorded'}</p></div>
-              <div><p className={hint}>Available release</p><p className="mt-1 break-all text-base font-semibold text-accent">{available||(report.checked?'No newer release':'Check pending')}</p></div>
+              <div><p className={hint}>Available release</p><p className="mt-1 break-all text-base font-semibold text-accent">{available||(checkedChannel&&report.checked?'No newer release':'Check pending')}</p></div>
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <Button variant="secondary" onClick={()=>send({action:'check',preview})}><RefreshCw/>Check for updates</Button>
               <label className="flex items-center gap-2"><input type="checkbox" className={box} checked={preview} onChange={e=>setPreview(e.target.checked)}/>Include prereleases</label>
             </div>
-            <p className={hint}>{report.checked?'Last checked '+clock(report.checked):'Check the release channel before upgrading.'}</p>
+            <p className={hint}>{checkedChannel&&report.checked?'Last checked '+clock(report.checked):'Check the release channel before upgrading.'}</p>
             {available&&<Button onClick={()=>setConfirm({action:'upgrade',target:available,revision:report.revision})}><ArrowUpCircle/>Upgrade</Button>}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink-700 pt-3">
               <div className={'min-w-0 break-all '+hint}>{report.rollback?'Previous release · '+report.rollback:'No compatible rollback available'}</div>

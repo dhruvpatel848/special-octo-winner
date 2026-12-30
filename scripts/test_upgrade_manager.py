@@ -45,6 +45,16 @@ class ManagerTests(TestCase):
         self.assertEqual(self.submit("upgrade",target="new")["job"]["status"],"failed")
         self.install.assert_not_called()
 
+    def test_empty_stable_channel_clears_preview(self):
+        state=self.submit("check",preview=True)
+        self.assertTrue(state["checked_preview"])
+        self.latest.side_effect=m.u.NoRelease()
+        empty=self.submit("check",preview=False)
+        self.assertIsNone(empty["available"])
+        self.assertFalse(empty["checked_preview"])
+        self.assertEqual(empty["job"]["status"],"succeeded")
+        self.install.assert_not_called()
+
     def test_rollback_only_recorded_target(self):
         self.submit("schedule",enabled=True,hour=3,minute=5,preview=False)
         self.assertIn("error",self.submit("rollback",target="old"))

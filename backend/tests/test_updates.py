@@ -13,7 +13,7 @@ from app.access import User, access, digest
 
 URL = "/api/integrations/updates"
 CHECK = dict(action="check", revision=1, preview=True)
-STATE = dict(online=True, current="v1", available="v2", rollback=None, checked=10,
+STATE = dict(online=True, checked_preview=False, current="v1", available="v2", rollback=None, checked=10,
              revision=2, schedule=dict(enabled=False, hour=2, minute=15, preview=False),
              job=dict(action="scheduled", status="succeeded", message="Done", at=10),
              history=[dict(actor="admin", action="check", status="succeeded", message="Checked", at=10)])

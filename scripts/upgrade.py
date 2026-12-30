@@ -37,11 +37,16 @@ def fetch(url, limit):
         return data
 
 
+class NoRelease(RuntimeError):
+    pass
+
+
 def latest(preview):
     releases = json.loads(fetch(f"https://api.github.com/repos/{REPO}/releases?per_page=100", 8 << 20))
     choices = [r for r in releases if not r["draft"] and (preview or not r["prerelease"])
                and any(a["name"] == ZIP for a in r["assets"])]
-    require(choices, "No eligible release found. Use --prerelease only for evaluation installations.")
+    if not choices:
+        raise NoRelease("No eligible release found. Use --prerelease only for evaluation installations.")
     release = max(choices, key=lambda r: (r["published_at"], r["id"]))
     tag = release["tag_name"]
     require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,100}", tag), "Unexpected tag.")

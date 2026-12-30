@@ -6,6 +6,8 @@
 
 The host accepts fixed actions, rejects stale revisions and rechecks the selected release before installation. A previous version must remain available and compatible with current data. Downgrading to an older UI can require a host operator to reconnect management. A healthy rollback does not reverse external effects. Verify local systemd availability, user namespace settings and the maintenance window on each installation.
 
+The Ubuntu browser drill used MFA and controlled release metadata with two fixture packages. It saved a schedule, checked the feed, completed two real Docker swaps, reconnected and verified the schedule was paused after manual rollback. The separate failure drill verified automatic recovery. These tests ran the Linux manager process directly. Customer service installation and public release timing remain environment-dependent.
+
 ## Linux upgrade and rollback | 30 December 2026
 
 **Evaluation channel only. Google dispatch remains off.** [Operator guide](UPGRADE.md#one-command-linux-upgrade)

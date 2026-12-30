@@ -35,6 +35,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 sock = socket.socket()
 sock.bind(("127.0.0.1",0))
+sock.listen(32)
 origin = "http://127.0.0.1:"+str(sock.getsockname()[1])
 os.environ["AEGIS_ORIGIN"] = origin
 from app.main import app
