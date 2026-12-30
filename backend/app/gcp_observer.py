@@ -94,6 +94,9 @@ class Feed:
                 raise Unavailable("Invalid journal offset")
             if row["event"] == "global_stop":
                 self.stopped = True
+            if row["event"] == "rearmed":
+                self.stopped = False
+                self.case = None
             if row["scope"] == self.scope:
                 detail = json.loads(row["data"])
                 if row["event"] in ("opened","observation_required"):

@@ -63,7 +63,7 @@ Before upgrading a token installation, back up the volume and original keys. Set
 
 ## Cold backup and recovery drill
 
-Perform operations serially with exclusive volume access. For installations up to 96 MiB, use the authenticated encrypted archive helper. Larger installations require cold encrypted volume snapshots and a site-tested restore procedure. The helper refuses to overwrite archives or restore into populated volumes.
+Perform operations serially with exclusive volume access. The encrypted archive helper now streams ordered, authenticated frames. Restore also accepts the original single-token format. Provide working space on the destination volume for the compressed archive and extracted files. Benchmark at your own data size before deployment. The helper refuses to overwrite archives or restore into populated volumes.
 
 ```sh
 docker compose stop
@@ -80,7 +80,7 @@ python scripts/deploy.py restore /secure/aegis-release.aegis
 python scripts/deploy.py up
 ```
 
-The helper authenticates before extraction, verifies SQLite integrity and deletes restored browser sessions. Confirm record counts and integration decryption before cutover. Rotate any provider credentials restored from an old snapshot. A backup without the corresponding keys cannot recover encrypted integration data. Do not regenerate keys on an existing deployment.
+The Linux image holds an exclusive directory lock for the life of the server and maintenance operations. Use one local Docker volume on one host. This does not coordinate separate copies, network filesystems or external writers. The helper authenticates before extraction, freezes restored enforcement scopes, verifies SQLite integrity and deletes restored browser sessions. Confirm record counts and integration decryption before cutover. Rotate any provider credentials restored from an old snapshot. A backup without the corresponding keys cannot recover encrypted integration data. Do not regenerate keys on an existing deployment.
 
 ## Release boundary
 

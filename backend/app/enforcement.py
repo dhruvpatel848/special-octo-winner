@@ -1,5 +1,6 @@
 """Workspace adapter for the existing fenced GCP pilot. No agent or discovery writes."""
 import hashlib
+import uuid
 import hmac
 import json
 import os
@@ -11,7 +12,7 @@ from google.oauth2.service_account import Credentials
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from . import gcp_archive, gcp_live, gcp_pilot as pilot, identity, resource_access
-from .access import WorkspaceUser, access, digest
+from .access import BrowserSession, WorkspaceUser, access, digest
 from .config import settings
 from .db import Alert, Asset, session_scope
 from .defence.storage import Storage
@@ -22,8 +23,8 @@ from .llm_integrations import _box
 def member(request: Request):
     user = getattr(request.state, "user", None)
     if (not access.production or not user or user.role not in ("admin", "operator", "approver")
-            or user.principal.startswith("oidc:")):
-        raise HTTPException(403, "Use an enrolled local workspace account.")
+            or (user.role=="admin" and user.principal.startswith("oidc:"))):
+        raise HTTPException(403, "Use an operator, approver or local administrator.")
     return user
 
 
@@ -46,12 +47,20 @@ def migrate():
     pilot.Pilot(store, [])
     with store.transaction() as db:
         gcp_archive.migrate(db)
+        db.execute("""CREATE TABLE IF NOT EXISTS lifecycle(
+            id TEXT PRIMARY KEY, scope TEXT, requester TEXT, reviewer TEXT, version TEXT,
+            reason TEXT, expires REAL, status TEXT)""")
+        db.execute("CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY, decision TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS boundaries(id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        db.execute("DROP TRIGGER IF EXISTS prevent_boundaries_UPDATE")
+        db.execute("""CREATE TRIGGER prevent_boundaries_UPDATE BEFORE UPDATE ON boundaries
+            WHEN NEW.id != OLD.id OR NOT EXISTS(SELECT 1 FROM retired WHERE id=OLD.id)
+            BEGIN SELECT RAISE(ABORT, 'Active boundary is immutable'); END""")
         db.execute("CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY, frozen INTEGER NOT NULL)")
         db.execute("INSERT OR IGNORE INTO control VALUES(1,0)")
         db.execute("""CREATE TABLE IF NOT EXISTS journal(
             seq INTEGER PRIMARY KEY, scope TEXT, recorded REAL, actor TEXT, event TEXT, data TEXT, signature TEXT)""")
-        for table in ("journal", "boundaries", "gcp_pilot_audit"):
+        for table in ("journal", "boundaries", "retired", "gcp_pilot_audit"):
             for action in ("UPDATE", "DELETE"):
                 db.execute(f"""CREATE TRIGGER IF NOT EXISTS prevent_{table}_{action} BEFORE {action}
                     ON {table} BEGIN SELECT RAISE(ABORT, 'Append-only record'); END""")
@@ -82,7 +91,20 @@ def frozen(db):
     return bool(db.execute("SELECT frozen FROM control WHERE id=1").fetchone()[0])
 
 
-def active_user(db, name):
+def dispatch_enabled():
+    return os.getenv("EMBER_GCP_DISPATCH") == "authorized-sandbox"
+
+
+def active_user(db, name, fingerprint=None):
+    if name.startswith("oidc:"):
+        from . import oidc
+        from .db import utcnow
+        query = db.query(BrowserSession).filter(BrowserSession.principal==name,
+                                                BrowserSession.expires>utcnow())
+        if fingerprint:
+            query = query.filter_by(fingerprint=fingerprint)
+        row = query.order_by(BrowserSession.expires.desc()).first()
+        return oidc.validate_session(row,force=True) if row else None
     if access.passwords:
         return identity.authenticated_user(db, name)
     return access.managed(db.get(WorkspaceUser, name))
@@ -100,7 +122,7 @@ def check_members(plan):
         if plan["alert"] and (not (a := db.get(Alert, plan["alert"])) or a.asset_id != asset.id):
             raise HTTPException(409, "Investigation no longer matches the VM.")
         for role, name in plan["members"].items():
-            user = active_user(db, name)
+            user = active_user(db, name, plan["versions"].get(name))
             view = "remediation" if role == "operator" else "approvals"
             if (not user or user.role != ("operator" if role == "operator" else "approver")
                     or not allowed(user, asset.id, view)
@@ -227,7 +249,7 @@ def decrypt(row):
 def visible(plan, user):
     if user.role == "admin":
         return resource_access.resolve(user) is None
-    return (user.principal in plan["members"].values()
+    return (not plan.get("retired") and user.principal in plan["members"].values()
             and (not plan["alert"] or allowed(user, plan["asset"], "detections"))
             and plan["versions"].get(user.principal) == user.fingerprint
             and allowed(user, plan["asset"], "approvals" if user.role == "approver" else "remediation"))
@@ -240,6 +262,8 @@ class ConsolePilot(pilot.Pilot):
             record(db,scope.id,self.actor,"observation_required",case)
 
     def before_reservation(self, scope):
+        if not dispatch_enabled():
+            raise HTTPException(409,"Live dispatch disabled.")
         with self.storage.transaction(write=False) as db:
             dest = gcp_archive.status(db)
             if (not dest or not self.plan.get("retention") or not self.plan.get("monitoring")
@@ -392,7 +416,7 @@ def register(body: Registration, request: Request):
             raise HTTPException(409, "Emergency stop is active.")
         if db.execute("SELECT id FROM boundaries WHERE id=?", (sid,)).fetchone():
             raise HTTPException(409, "Scope already registered.")
-        for row in db.execute("SELECT * FROM boundaries"):
+        for row in db.execute("SELECT * FROM boundaries WHERE id NOT IN (SELECT id FROM retired)"):
             old = decrypt(row)
             if (old["scope"]["project"], old["scope"]["rule_id"]) == (plan["scope"]["project"], plan["scope"]["rule_id"]):
                 raise HTTPException(409, "This policy already belongs to a registered scope.")
@@ -412,6 +436,11 @@ def state(request: Request):
         with session_scope() as db:
             choices = [{"name": u.principal, "role": u.role} for u in db.query(WorkspaceUser)
                        if u.role in ("approver","operator") and active_user(db,u.principal)]
+            from . import oidc
+            from .db import utcnow
+            choices.extend({"name":name,"role":role} for name,role in db.query(
+                BrowserSession.principal,oidc.Grant.role).join(oidc.Grant,oidc.Grant.key==BrowserSession.digest)
+                .filter(BrowserSession.expires>utcnow(),oidc.Grant.role.in_(("operator","approver"))).distinct())
     with storage().transaction(write=False) as db:
         scopes = []
         for row in db.execute("SELECT * FROM boundaries ORDER BY rowid DESC"):
@@ -422,7 +451,14 @@ def state(request: Request):
                               (row["id"],)).fetchone()
             stopped = db.execute("SELECT stopped FROM gcp_pilot_scope WHERE id=?", (row["id"],)).fetchone()[0]
             scopes.append({"review":public(plan), "case":json.loads(item[0]) if item else None, "stopped":bool(stopped)})
-        return {"frozen":frozen(db), "scopes":scopes, "choices":choices,
+        pending = [dict(r) for r in db.execute("""SELECT id,scope,requester,reviewer,reason,expires
+            FROM lifecycle WHERE status='pending' AND expires>? AND (requester=? OR reviewer=?)""",
+            (time.time(),actor.principal,actor.principal))]
+        if actor.role=="approver":
+            pending=[item for item in pending if lifecycle_access(actor, decrypt(db.execute(
+                "SELECT * FROM boundaries WHERE id=?",(item["scope"],)).fetchone()) if item["scope"] else None)]
+        return {"frozen":frozen(db), "scopes":scopes, "choices":choices, "pending":pending,
+                "live":dispatch_enabled(),
                 "archive":gcp_archive.status(db) if actor.role=="admin" and resource_access.resolve(actor) is None else None}
 
 
@@ -462,6 +498,8 @@ def step(body: Step, request: Request):
         if not row or not visible(plan := decrypt(row), actor):
             raise HTTPException(403, "No assigned enforcement boundary.")
     action = body.action
+    if plan.get("retired") or (action in ("execute","recover","retry","fence") and not dispatch_enabled()):
+        raise HTTPException(409,"Boundary retired or live dispatch disabled.")
     role = next((r for r,n in plan["members"].items() if n == actor.principal), None)
     if action == "fence":
         admin(request)
@@ -530,6 +568,7 @@ def stop(body: Control, request: Request):
     pending = []
     with storage().transaction() as db:
         db.execute("UPDATE control SET frozen=1")
+        db.execute("UPDATE lifecycle SET status='superseded' WHERE status='pending'")
         db.execute("UPDATE gcp_pilot_scope SET stopped=1")
         for row in db.execute("SELECT * FROM gcp_pilot_case").fetchall():
             case = json.loads(row["case_data"])
@@ -550,3 +589,97 @@ def stop(body: Control, request: Request):
         except Exception:
             failed.append(sid)
     return {"stopped":True,"inspect":pending,"unconfirmed":failed}
+
+
+class Retirement(BaseModel):
+    model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    scope: str = Field(max_length=128)
+    reviewer: str = Field(min_length=1,max_length=100)
+    reason: str = Field(min_length=8,max_length=240)
+
+
+def lifecycle_target(db, sid):
+    if not sid:
+        if not frozen(db) or db.execute("SELECT 1 FROM boundaries WHERE id NOT IN (SELECT id FROM retired)").fetchone():
+            raise HTTPException(409,"Freeze dispatch and retire all boundaries before recovery.")
+        return None
+    row = db.execute("SELECT * FROM boundaries WHERE id=? AND id NOT IN (SELECT id FROM retired)",(sid,)).fetchone()
+    if not row:
+        raise HTTPException(409,"No active boundary.")
+    for item in db.execute("SELECT status FROM gcp_pilot_case WHERE scope=?",(sid,)):
+        if item[0] not in pilot.TERMINAL:
+            raise HTTPException(409,"Reject pending work or reconcile and verify outstanding changes first.")
+    return decrypt(row)
+
+
+def lifecycle_access(user, plan):
+    if not user or user.role!="approver":
+        return False
+    if plan:
+        return allowed(user,plan["asset"],"approvals")
+    return resource_access.resolve(user) is None and not user.principal.startswith("oidc:")
+
+
+@router.post("/lifecycle")
+def propose(body: Retirement, request: Request):
+    actor = admin(request)
+    with session_scope() as session:
+        reviewer = active_user(session,body.reviewer)
+    key = str(uuid.uuid4())
+    with storage().transaction() as db:
+        plan = lifecycle_target(db,body.scope)
+        if not lifecycle_access(reviewer,plan) or body.reviewer==actor.principal:
+            raise HTTPException(409,"Use a distinct eligible approver. Stop recovery requires an unrestricted local approver.")
+        db.execute("UPDATE lifecycle SET status='superseded' WHERE scope=? AND status='pending'",(body.scope,))
+        db.execute("INSERT INTO lifecycle VALUES(?,?,?,?,?,?,?,'pending')",
+                   (key,body.scope,actor.principal,body.reviewer,reviewer.fingerprint,body.reason,time.time()+900))
+        record(db,body.scope,actor.principal,"lifecycle_requested",{"id":key,**body.model_dump()})
+    return {"id":key}
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid",strict=True)
+    id: str
+    approve: bool
+    confirm: str
+
+
+@router.post("/lifecycle/decide")
+def decide(body: Decision, request: Request):
+    actor = member(request)
+    if actor.role!="approver":
+        raise HTTPException(403,"Independent approver required.")
+    def check(db):
+        row = db.execute("SELECT * FROM lifecycle WHERE id=? AND status='pending'",(body.id,)).fetchone()
+        if (not row or row["reviewer"]!=actor.principal or row["version"]!=actor.fingerprint
+                or row["requester"]==actor.principal or time.time()>=row["expires"]):
+            raise HTTPException(403,"No current assignment.")
+        sid = row["scope"]
+        plan = lifecycle_target(db,sid)
+        if not lifecycle_access(actor,plan) or body.confirm!=(sid or "REARM"):
+            raise HTTPException(409,"Check the assignment and confirmation.")
+        return sid,plan
+    with storage().transaction() as db:
+        sid,_ = check(db)
+        record(db,sid,actor.principal,"lifecycle_review",body.model_dump())
+        if not body.approve:
+            db.execute("UPDATE lifecycle SET status='rejected' WHERE id=?",(body.id,))
+            return {"status":"rejected"}
+    require_archive()
+    if access.authenticate(request)!=actor:
+        raise HTTPException(403,"Session changed during review.")
+    with storage().transaction() as db:
+        sid,plan = check(db)
+        if plan:
+            db.execute("INSERT INTO retired VALUES(?,?)",(sid,body.id))
+            db.execute("UPDATE gcp_pilot_scope SET stopped=1,target=? WHERE id=?",("retired:"+sid,sid))
+            plan.pop("key",None)
+            plan["retired"]=True
+            db.execute("UPDATE boundaries SET payload=? WHERE id=?",(_box().encrypt(json.dumps(plan).encode()).decode(),sid))
+            result="retired"
+        else:
+            db.execute("UPDATE control SET frozen=0")
+            result="rearmed"
+        db.execute("UPDATE lifecycle SET status=? WHERE id=?",(result,body.id))
+        record(db,sid,actor.principal,result,{"id":body.id})
+    return {"status":result}

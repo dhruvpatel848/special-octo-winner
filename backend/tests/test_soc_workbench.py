@@ -115,3 +115,12 @@ def test_workbench_rejects_stale_or_invented_citations(client, provider, workben
         db.get(Alert, "scope-one").severity = "critical"
     assert client.post(URL, json=request, headers=admin).status_code == 409
     assert client.get(QUERY, headers=admin).json()["history"] == []
+
+
+def test_history_survives_evidence_change(client,provider,workbench):
+    admin=provider[2]
+    saved=client.post(URL,json=body(client,admin),headers=admin).json()
+    with session_scope() as db:
+        db.get(Alert,"scope-one").severity="critical"
+    data=client.get(QUERY,headers=admin).json()
+    assert not data["history"] and data["previous"]==[saved]

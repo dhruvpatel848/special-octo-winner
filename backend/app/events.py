@@ -31,23 +31,25 @@ class EventBus:
         self.clients.pop(ws, None)
 
     async def _broadcast(self, msg: str) -> None:
-        dead = []
         from .access import access
         from .resource_access import resolve
-        for ws, principal in list(self.clients.items()):
+        async def deliver(ws, principal):
             try:
                 if principal is not None and (await asyncio.to_thread(access.authenticate, ws) != principal
                                               or await asyncio.to_thread(resolve,principal) is not None):
                     if ws in self.clients:
                         self.disconnect(ws)
-                        await ws.close(code=1008)
-                    continue
+                        await asyncio.wait_for(ws.close(code=1008),timeout=2)
+                    return
                 if ws in self.clients:
-                    await ws.send_text(msg)
+                    await asyncio.wait_for(ws.send_text(msg),timeout=2)
             except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.clients.pop(ws, None)
+                self.disconnect(ws)
+                try:
+                    await asyncio.wait_for(ws.close(code=1013),timeout=1)
+                except Exception:
+                    pass
+        await asyncio.gather(*(deliver(ws,user) for ws,user in list(self.clients.items())))
 
     def publish(self, topic: str, data: dict[str, Any]) -> None:
         """Thread-safe publish of a transient (non-persisted) message."""

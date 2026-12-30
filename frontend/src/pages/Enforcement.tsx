@@ -140,7 +140,7 @@ function Audit({scope}:{scope:string}){
   </section>
 }
 
-function BoundaryRow({item,refresh,frozen}:{item:any,refresh:()=>void,frozen:boolean}){
+function BoundaryRow({item,refresh,frozen,live}:{item:any,refresh:()=>void,frozen:boolean,live:boolean}){
   const {role,principal}=useSession()
   const {review:r,case:c,stopped}=item
   const [audit,show]=useState(false)
@@ -152,7 +152,7 @@ function BoundaryRow({item,refresh,frozen}:{item:any,refresh:()=>void,frozen:boo
   const revision=c?.proofs.policy_read?.revision
   const seat=principal===r.members.security?'security':'owner'
   const operator=role==='operator'
-  const active=!stopped&&!frozen
+  const active=!stopped&&!frozen&&(!operator||live||!c||s==='cancelled')
   const reviewing=['observing','authorized'].includes(s)
   const retry=operator&&active&&['applying','rolling_back'].includes(s)&&c?.dispatch_grant!==c?.grant?.id
   async function act(action:string){
@@ -190,7 +190,7 @@ function BoundaryRow({item,refresh,frozen}:{item:any,refresh:()=>void,frozen:boo
           {needsConfirm&&<Button variant={operator?'danger':'default'} disabled={confirm!==r.scope.project} onClick={()=>act(!operator?'approve':s==='authorized'?'execute':'recover')}>{!operator?'Approve revision':s==='authorized'?'Execute live restriction':'Apply private fallback'}</Button>}
           {retry&&<><Input aria-label="Confirm project for dispatch retry" placeholder={r.scope.project} value={confirm} onChange={e=>type(e.target.value)}/><Button variant="danger" disabled={confirm!==r.scope.project} onClick={()=>act('retry')}>Retry live dispatch</Button></>}
           {operator&&['applying','rolling_back'].includes(s)&&c?.dispatch_grant===c?.grant?.id&&<Button onClick={()=>act('reconcile')}>Reconcile by readback</Button>}
-          {role==='admin'&&frozen&&c?.dispatch_grant&&<Button variant="danger" onClick={()=>act('fence')}>Retry provider fence</Button>}
+          {live&&role==='admin'&&frozen&&c?.dispatch_grant&&<Button variant="danger" onClick={()=>act('fence')}>Retry provider fence</Button>}
           <Button variant="ghost" onClick={()=>show(!audit)}><History/>Audit and snapshots</Button>
         </div>
         {role==='approver'&&reviewing&&active&&<div className="flex gap-2"><Input aria-label="Rejection reason" placeholder="Reason for rejecting this change" maxLength={240} value={reason} onChange={e=>explain(e.target.value)}/><Button variant="danger" disabled={!reason.trim()} onClick={()=>act('reject')}>Reject</Button></div>}
@@ -227,6 +227,45 @@ function Archive({state,reload}:{state:any,reload:()=>void}){
     <Button variant="secondary" disabled={busy} onClick={verify}>{busy?'Checking…':state?'Verify archive now':'Verify and pin destination'}</Button>
     {error&&<p role="alert" className="text-warn">{error}</p>}
   </section>
+}
+
+function Lifecycle({data,admin,reload}:{data:any,admin:boolean,reload:()=>void}){
+  const [scope,target]=useState('')
+  const [reviewer,assign]=useState('')
+  const [reason,write]=useState('')
+  const [confirm,type]=useState('')
+  const [message,tell]=useState('')
+  const [busy,wait]=useState(false)
+  const active=data.scopes.filter((i:any)=>!i.review.retired)
+  const recovery=data.frozen&&!active.length
+  async function send(id?:string,approve=false){
+    wait(true);tell('')
+    try{
+      await post(id?'/lifecycle/decide':'/lifecycle',id?{id,approve,confirm}:{scope:recovery?'':scope,reviewer,reason})
+      tell(id?'Decision recorded':'Review requested')
+      target('');assign('');write('');type('')
+    }catch(e){tell((e as Error).message)}finally{wait(false);reload()}
+  }
+  return <div className="space-y-3">
+    {admin&&(active.length>0||recovery)&&<details key={String(recovery)} className="rounded-xl border border-ink-700 p-4">
+      <summary className="cursor-pointer font-semibold">{recovery?'Recover after stop':'Retire or replace a boundary'}</summary>
+      <p className={muted+' my-3'}>{recovery?'Reopen enrollment only. Old scopes and approvals stay disabled. Select an unrestricted local approver.':'Retirement removes the stored delegation key from the active record. Revoke it in Google Cloud, then enroll a new scope with new credentials and approvals.'}</p>
+      <div className={grid}>
+        {!recovery&&<label>Boundary to retire<Select value={scope} onChange={e=>target(e.target.value)}><option value="">Select boundary</option>{active.map((i:any)=><option key={i.review.scope.id}>{i.review.scope.id}</option>)}</Select></label>}
+        <label>Independent reviewer<Select aria-label="Independent reviewer" value={reviewer} onChange={e=>assign(e.target.value)}><option value="">Select reviewer</option>{data.choices.filter((c:Choice)=>c.role==='approver'&&(!recovery||!c.name.startsWith('oidc:'))).map((c:Choice)=><option key={c.name}>{c.name}</option>)}</Select></label>
+        <label>Change ticket and reason<Input value={reason} maxLength={240} onChange={e=>write(e.target.value)}/></label>
+      </div>
+      <Button className="mt-3" disabled={busy||(!scope&&!recovery)||!reviewer||reason.trim().length<8} onClick={()=>send()}>Request independent review</Button>
+    </details>}
+    {data.pending.map((item:any)=><div key={item.id} className="rounded-xl border border-ink-700 p-4 space-y-2">
+      <strong>{item.scope?'Retire '+item.scope:'Reopen enrollment only'}</strong>
+      <p>{item.reason}</p><p className={muted}>{item.requester} → {item.reviewer} · Expires {new Date(item.expires*1000).toLocaleTimeString()}</p>
+      {!admin&&<><Input aria-label="Confirm review target" placeholder={'Type '+(item.scope||'REARM')} value={confirm} onChange={e=>type(e.target.value)}/>
+        <Button disabled={busy||confirm!==(item.scope||'REARM')} onClick={()=>send(item.id,true)}>Approve request</Button>
+        <Button variant="ghost" disabled={busy||confirm!==(item.scope||'REARM')} onClick={()=>send(item.id)}>Reject request</Button></>}
+    </div>)}
+    {message&&<p role="status">{message}</p>}
+  </div>
 }
 
 export function Enforcement(){
@@ -273,7 +312,9 @@ export function Enforcement(){
       {data?.frozen&&<p role="alert" className="text-warn">Global emergency stop is active. New requests and execution are blocked.</p>}
       {editing&&data&&!data.frozen&&<Enroll choices={data.choices} done={()=>{edit(false);void reload()}}/>}
       {data&&!data.scopes.length&&<p className={muted}>No assigned boundaries. No GCP changes are enabled for this account.</p>}
-      {data?.scopes.map((item:any)=><BoundaryRow key={item.review.scope.id} item={item} frozen={data.frozen} refresh={()=>void reload()}/>)}
+      {data&&!data.live&&<p className="text-amber-200">Live dispatch disabled by deployment. Reviews cannot change Google Cloud.</p>}
+      {data&&<Lifecycle data={data} admin={admin} reload={()=>void reload()}/>}
+      {data?.scopes.map((item:any)=>item.review.retired?<p key={item.review.scope.id} className={muted}>{item.review.scope.id} · Retired</p>:<BoundaryRow key={item.review.scope.id} item={item} live={data.live} frozen={data.frozen} refresh={()=>void reload()}/>)}
     </CardBody>
   </Card>
 }

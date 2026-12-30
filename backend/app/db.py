@@ -301,6 +301,10 @@ def init_db() -> None:
         from . import enforcement, gcp_accounts, soc_workbench  # register additive integration tables
         enforcement.migrate()
     Base.metadata.create_all(engine)
+    if access.production and engine.name=="sqlite":
+        from .read_snapshot import install_revisions
+        with engine.begin() as connection:
+            install_revisions(connection.connection.driver_connection)
 
 
 @contextmanager

@@ -97,7 +97,7 @@ function Records({view}:{view:View}){
 }
 
 export function ScopedWorkspace(){
-  const {scope,signOut,principal}=useSession()
+  const {scope,signOut}=useSession()
   const views=(scope?.views??[]) as (keyof typeof labels)[]
   const [current,select]=useState(views[0])
   return <main className="h-dvh overflow-auto bg-[radial-gradient(ellipse_at_top_left,#4c1d12,transparent_45%)]">
@@ -109,7 +109,7 @@ export function ScopedWorkspace(){
       </header>
       <nav className="flex flex-wrap gap-2">{views.map(view=><Button key={view} variant={view===current?'default':'ghost'} aria-pressed={view===current} onClick={()=>select(view)}>{labels[view]}</Button>)}</nav>
       {current==='approvals'||current==='remediation'?<ScopedReviews key={current} action={current}/>:current?<Records key={current} view={current}/>:<p className={card}>No resources assigned. Contact your workspace administrator.</p>}
-      {!principal?.startsWith('oidc:') && (current==='approvals'||current==='remediation')&&<Enforcement/>}
+      {(current==='approvals'||current==='remediation')&&<Enforcement/>}
     </div>
   </main>
 }

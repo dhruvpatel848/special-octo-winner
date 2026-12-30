@@ -38,6 +38,12 @@ class Investigation(Base):
     result: Mapped[str] = mapped_column(Text)
 
 
+class AssessmentIndex(Base):
+    __tablename__ = "soc_assessment_index"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    thread: Mapped[str] = mapped_column(index=True)
+
+
 class Analyze(BaseModel):
     model_config = ConfigDict(extra="forbid")
     alert_id: str = Field(min_length=1, max_length=256)
@@ -148,7 +154,37 @@ def _snapshot(db, user, alert_id):
     review = [] if user.role != "admin" or scope else [
         {"id": a.id, "name": a.hostname} for a in assets if _host(a)["kind"] == "Google Compute VM"
     ]
-    return {"facts": facts, "version": version, "review": review, "limited": scope is not None}
+    thread = sha256(json.dumps([user.principal,user.role,scope[0] if scope else None,
+                                alert_id,alert.ts.isoformat(),sorted(ids)]).encode()).hexdigest()
+    warnings = []
+    if not assets:
+        warnings.append("No linked asset. Confirm the inventory mapping before acting.")
+    elif scope:
+        warnings.append("Telemetry and exposure details are excluded by your access scope.")
+    elif not facts.get("telemetry"):
+        warnings.append("No linked telemetry in the last 24 hours. Check source sync and coverage.")
+    if assets and not scope and not facts.get("exposures"):
+        warnings.append("No open exposure records. Scan coverage has not been established.")
+    return {"facts": facts, "version": version, "review": review, "limited": scope is not None,
+            "thread":thread,"warnings":warnings,"assets":ids}
+
+
+def outcomes(user, alert_id, assets):
+    from . import enforcement as console
+    store = console.storage()
+    if not store.path.exists():
+        return []
+    items = []
+    with store.transaction(write=False) as db:
+        for row in db.execute("SELECT * FROM boundaries"):
+            plan=console.decrypt(row)
+            if plan.get("alert")!=alert_id or plan["asset"] not in assets or not console.visible(plan,user):
+                continue
+            for item in db.execute("SELECT case_data FROM gcp_pilot_case WHERE scope=? ORDER BY created_at DESC LIMIT 8",(row["id"],)):
+                case=json.loads(item[0])
+                items.append({"scope":row["id"],"id":case["id"],"status":case["status"],
+                              "created":case["created_at"],"revision":case.get("effect_revision")})
+    return sorted(items,key=lambda c:c["created"],reverse=True)[:8]
 
 
 def _vault():
@@ -164,16 +200,23 @@ def investigate(request: Request, alert_id: str = Query(min_length=1, max_length
     with session_scope() as db:
         snapshot = _snapshot(db, user, alert_id)
         history = []
-        for row in db.query(Investigation).filter_by(binding=snapshot["version"]).order_by(
+        previous = []
+        thread = snapshot.pop("thread")
+        cases = outcomes(user,alert_id,snapshot.pop("assets"))
+        linked = db.query(AssessmentIndex.id).filter_by(thread=thread)
+        for row in db.query(Investigation).filter((Investigation.binding==snapshot["version"]) |
+                Investigation.id.in_(linked)).order_by(
                 Investigation.created.desc()).limit(8):
             try:
                 saved = json.loads(_vault().decrypt(row.result.encode()))
                 if saved["version"] != row.binding or saved["id"] != row.id:
                     raise InvalidToken
-                history.append(saved)
+                if saved.pop("thread",thread)!=thread:
+                    raise InvalidToken
+                (history if row.binding==snapshot["version"] else previous).append(saved)
             except (InvalidToken, ValueError, KeyError):
                 raise HTTPException(503, "The stored assessment could not be verified.") from None
-        return {**snapshot, "history": history}
+        return {**snapshot, "history": history,"previous":previous,"outcomes":cases}
 
 
 @router.post("/workbench")
@@ -214,8 +257,9 @@ def analyze(request: Request, body: Analyze):
                  "created": now.isoformat() + "Z", "provider": meta["provider"],
                  "model": meta.get("model"), "fallback": bool(meta.get("fallback_from")),
                  **result.model_dump()}
+        db.add(AssessmentIndex(id=saved["id"],thread=snapshot["thread"]))
         db.add(Investigation(id=saved["id"], binding=body.version, created=now,
-                             result=vault.encrypt(json.dumps(saved).encode()).decode()))
+                             result=vault.encrypt(json.dumps({**saved,"thread":snapshot["thread"]}).encode()).decode()))
         db.add(AuditEvent(kind="llm", agent=user.principal, execution="llm",
                           message="Advisory investigation recorded",
                           data={"agent": body.agent, "investigation": saved["id"], "version": body.version}))

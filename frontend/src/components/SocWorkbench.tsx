@@ -17,6 +17,7 @@ type Result = {
   assessment: string; uncertainty: string; next_check: string; citations: string[]; fallback: boolean
 }
 type Context = {
+  warnings:string[]; previous:Result[]; outcomes:{scope:string;id:string;status:string;revision?:string}[]
   version: string; limited: boolean; review: {id: string; name: string}[]; history: Result[]
   facts: {
     detection: Record<string, string|string[]|number>
@@ -80,6 +81,17 @@ function WorkbenchPanel({alertId}:{alertId:string}){
     {error?<p role="alert" className="text-amber-200">{error}</p>:!data?<p>Loading evidence…</p>:<>
       <p className="mt-1 text-[13px] text-ink-300">{data.limited?'Scope-limited detection and asset summaries only.':'Uses summarized evidence without asset names or raw logs.'} Advice only. No cloud changes.</p>
       <EvidenceSummary facts={data.facts} />
+      {data.warnings.map(w=><p key={w} className="mt-2 text-xs text-amber-200">{w}</p>)}
+      {data.outcomes.length>0&&<section className="my-3 rounded-lg border border-white/10 p-3">
+        <strong>Linked firewall changes</strong>
+        {data.outcomes.map(c=><p key={c.id} className="break-all py-1">{c.scope} · {titleCase(c.status)}<br/><small>Case {c.id} {c.revision&&' · '+c.revision}</small></p>)}
+        <small>Verification covers the change only. Confirm incident resolution separately.</small>
+      </section>}
+      {data.previous.length>0&&<details className="mt-3"><summary className="cursor-pointer">Earlier evidence · {data.previous.length} assessments</summary>
+        {data.previous.map(a=><article key={a.id} className="my-2 rounded-lg bg-black/20 p-3">
+          <strong>{agents[a.agent]} · {fmtDateTime(a.created)}</strong><p>{a.assessment}</p>
+          <p className="text-xs text-amber-200">Evidence has changed. Reassess before acting.</p>
+        </article>)}</details>}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Select aria-label="Investigation specialist" className="min-w-0 flex-[1_1_10rem]" value={agent} disabled={pending} onChange={e=>select(e.target.value as Agent)}>
           {Object.entries(agents).map(([k,v])=><option key={k} value={k}>{v}</option>)}

@@ -23,6 +23,7 @@ BASE = "/api/enforcement"
 @pytest.fixture
 def setup(google_api, provider, resources, monkeypatch, tmp_path):
     f = google_api
+    monkeypatch.setattr(console, "dispatch_enabled", lambda: True)
     f.archive = StorageAPI()
     monkeypatch.setattr(console.gcp_archive, "Google", lambda: f.archive)
     monkeypatch.setattr(console, "storage", lambda: Storage(tmp_path/"console.db", None))
@@ -84,7 +85,7 @@ def exercise(client, setup, dual=True):
         return step("ops","verify")
     step("other","approve",403)
     step("ops","approve",403)
-    step("security","approve",409)
+    step(body["approvers"][0],"approve",409)
     observe(initial,True,True)
     return step,observe,call
 
@@ -108,6 +109,11 @@ def test_workspace_enforcement(client,setup,dual):
         f.rehearsal.advance(31)
         case=observe(case,False,True,"fallback")
     assert case["status"]==("rolled_back" if dual else "verified")
+    report=client.get("/api/soc/workbench?alert_id=scope-one",headers=actors["admin"]).json()
+    assert report["outcomes"][0]["status"]==case["status"]
+    assert report["outcomes"][0]["revision"]==case["effect_revision"]
+    assert report["warnings"]
+    assert not client.get("/api/soc/workbench?alert_id=scope-two",headers=actors["admin"]).json()["outcomes"]
     audit=client.get(BASE+"/audit",headers=actors["admin"]).json()
     assert len(audit["head"])==64
     versions=[r["data"]["version"] for r in audit["events"] if r["event"]=="snapshot"]
@@ -330,3 +336,58 @@ def test_uptime_requires_fresh_consistent_results(failure):
     client = SimpleNamespace(call=lambda *a,**kw:SimpleNamespace(json=lambda:data))
     with pytest.raises(observer.Unavailable):
         observer.uptime(client,"checks","primary",now-180,now)
+
+
+def test_review_retire_rearm(client,setup,monkeypatch):
+    actors,body,f=setup
+    step,_,call=exercise(client,setup,dual=False)
+    monkeypatch.setattr(console,"dispatch_enabled",lambda:False)
+    step("security","approve")
+    step("ops","execute",409)
+    proposal=dict(scope=body["scope"],reviewer="owner",reason="CHG-400 key replacement")
+    call("admin","/lifecycle",proposal,409)
+    call("admin","/stop",dict(confirm="STOP",reason="rotate credentials"))
+    call("admin","/lifecycle",{**proposal,"scope":""},409)
+    for sid in ("scope-1",""):
+        token=call("admin","/lifecycle",{**proposal,"scope":sid})
+        choice=dict(**token,approve=True,confirm=sid or "REARM")
+        call("admin","/lifecycle/decide",choice,403)
+        call("security","/lifecycle/decide",choice,403)
+        call("owner","/lifecycle/decide",choice)
+        call("owner","/lifecycle/decide",choice,403)
+    console.migrate()
+    with console.storage().transaction(write=False) as db:
+        assert "key" not in console.decrypt(db.execute("SELECT * FROM boundaries").fetchone())
+    state=client.get(BASE,headers=actors["admin"]).json()
+    assert not state["frozen"] and not state["live"]
+    assert not client.get(BASE,headers=actors["ops"]).json()["scopes"]
+    step("ops","request",403)
+    assert not f.compute.requests
+
+    f.compute.policy["description"]="aegis-live:scope-2:ready"
+    replacement=dict(body,scope="scope-2",key=rsa.generate_private_key(
+        public_exponent=65537,key_size=2048).private_bytes(
+        serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()).decode())
+    reviewed=call("admin","/preview",replacement)
+    call("admin","/register",dict(boundary=replacement,digest=reviewed["digest"]))
+    current=client.get(BASE,headers=actors["ops"]).json()["scopes"]
+    assert len(current)==1 and current[0]["review"]["scope"]["id"]=="scope-2"
+    assert current[0]["case"] is None and not f.compute.requests
+
+
+def test_sso_deprovision_during_approval(client,setup,provider):
+    actors,body,f=setup
+    state,login,_,_=provider
+    state["groups"]=["Audit"]
+    assert login().headers["location"].endswith("/diagnostics")
+    name=client.get("/api/session").json()["principal"]
+    assert name.startswith("oidc:")
+    body["approvers"]=[name,"owner"]
+    actors[name]={"Origin":"http://testserver"}
+    step,_,_=exercise(client,setup)
+    step(name,"approve")
+    step("owner","approve")
+    state["active"]=False
+    step("ops","execute",409)
+    assert not f.compute.requests
+    assert client.get(BASE).status_code==401

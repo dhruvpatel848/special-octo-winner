@@ -33,6 +33,7 @@ services:
       SANDBOX_RUNTIME: /tmp/runtime
       DATA_SOURCE: live
       ENABLE_LEGACY_HOST_WRITES: "0"
+      EMBER_GCP_DISPATCH: "off"
       DEFENCE_SANDBOX: "0"
       GCP_DISCOVERY: "0"
       LLM_MODE: offline

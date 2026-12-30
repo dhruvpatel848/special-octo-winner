@@ -42,6 +42,7 @@ from app.db import session_scope, Asset
 from test_gcp_pilot import intercept_google
 from archive_fixture import StorageAPI
 bucket = StorageAPI()
+console.dispatch_enabled=lambda:True
 console.gcp_archive.Google=lambda:bucket
 project="owned-project-1"
 scope=dict(id="scope-1",project=project,asset_id="1001",rule_id="2001")
@@ -195,6 +196,24 @@ try {
   await admin.getByText(/Global emergency stop is active/).waitFor()
   await button(admin,'Global journal')
   await expect(admin.getByText(/ · snapshot$/)).toHaveCount(2)
+  await button(admin,'Global journal')
+  const reviewer=await login(identities.reviewer)
+  for(const scope of ['scope-1','REARM']){
+    await admin.getByText(scope==='REARM'?'Recover after stop':'Retire or replace a boundary',{exact:true}).click()
+    if(scope!=='REARM')await choose('Boundary to retire',scope)
+    await choose('Independent reviewer','reviewer')
+    await field('Change ticket and reason','CHG-012 change credentials')
+    await button(admin,'Request independent review')
+    await admin.getByText('CHG-012 change credentials',{exact:true}).waitFor()
+    await button(reviewer,'Refresh')
+    await reviewer.getByLabel('Confirm review target').fill(scope)
+    await button(reviewer,'Approve request')
+    await reviewer.getByLabel('Confirm review target').waitFor({state:'hidden'})
+    await button(admin,'Refresh')
+    await admin.getByText('CHG-012 change credentials',{exact:true}).waitFor({state:'hidden'})
+  }
+  await admin.getByText('scope-1 · Retired',{exact:true}).waitFor()
+  await expect(admin.getByText(/Global emergency stop is active/)).toHaveCount(0)
   console.log('PASS separate sessions, dry run, two approvals, simulated Compute change, private rollback, verified status, stop and snapshots')
 } finally {
   await browser?.close()

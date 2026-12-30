@@ -147,7 +147,7 @@ class Access:
                 db.expunge(row)
                 db.rollback()
                 review_write = request.scope.get("method") == "POST" and (
-                    request.url.path == "/api/fix-reviews" or request.url.path.startswith("/api/approvals/")
+                    request.url.path == "/api/fix-reviews" or request.url.path.startswith(("/api/approvals/", "/api/enforcement/"))
                 )
                 return validate_session(row, force=review_write)
             if self.passwords:

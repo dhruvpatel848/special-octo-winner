@@ -23,7 +23,7 @@ export default function Settings() {
   const { system, reloadSystem } = useMission()
   const { data, error, reload } = useApi('/api/settings', ['settings', 'reset'])
   const profile = useApi<Profile>(role === 'admin' ? endpoint : null)
-  const local=production&&!principal?.startsWith('oidc:')
+  const local=production&&(role!=="admin"||!principal?.startsWith('oidc:'))
   const refresh = () => { void reload(); void profile.reload(); reloadSystem() }
   return <div className="space-y-4">
     <PageHeader title="Settings & integrations" subtitle="Manage reasoning, access and connected infrastructure." />

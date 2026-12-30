@@ -79,6 +79,56 @@ with session_scope() as db:
 """
 
 
+MIXED = """
+from app.connections import persist
+from app.db import session_scope,utcnow,TelemetryEvent,Asset
+from app.enforcement import storage,record,verify_chain
+from types import SimpleNamespace
+from concurrent.futures import ThreadPoolExecutor
+from sqlalchemy import text
+import time
+source=SimpleNamespace(id='load-inventory',provider='servicenow',name='Load inventory')
+with session_scope() as db:
+    assert db.get(Asset,'perf-0')
+with storage().transaction() as db:
+    for i in range(5000):
+        record(db,'','load-test','benchmark',{'sequence':i})
+def writer(index):
+    latencies=[]
+    waits=[]
+    end=time.monotonic()+60
+    while time.monotonic()<end:
+        start=time.monotonic()
+        with session_scope() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            waits.append(time.monotonic()-start)
+            if index:
+                persist(db,source,True,{str(k):{'hostname':'inventory-'+str(k)} for k in range(100)},utcnow())
+            else:
+                db.bulk_insert_mappings(TelemetryEvent,[dict(asset_id='perf-'+str(k),source='edr',
+                    event_type='heartbeat',ts=utcnow()) for k in range(100)])
+        latencies.append(time.monotonic()-start)
+        time.sleep(.25)
+    return len(latencies),sorted(latencies)[int(.95*len(latencies))],max(waits)
+def journal():
+    elapsed=[]
+    for i in range(20):
+        start=time.monotonic()
+        with storage().transaction(write=False) as db:
+            assert verify_chain(db)
+        elapsed.append(time.monotonic()-start)
+        time.sleep(1)
+    return max(elapsed)
+with ThreadPoolExecutor(3) as pool:
+    tasks=[pool.submit(writer,i) for i in range(2)]
+    task=pool.submit(journal)
+    for name,job in zip(('ingestion','inventory'),tasks):
+        n,lag,wait=job.result()
+        print(name,n*100,'rows p95 commit ms',round(lag*1000,2),'max lock wait ms',round(wait*1000,2))
+    print('5000-event chain max ms',round(task.result()*1000,2))
+"""
+
+
 def call(client, path, body=None, expected=200):
     res = client.request(
         "GET" if body is None else "POST",
@@ -169,8 +219,34 @@ def exercise(root, run):
         "assets",
         "vulnerabilities",
     ]
-    stage(clients[:20], mix, 25, 1)
-    stage(clients, mix, 40, 2)
+    def investigate():
+        elapsed=[]
+        end=time.monotonic()+60
+        while time.monotonic()<end:
+            start=time.monotonic()
+            result=call(admin,"/api/soc/workbench?alert_id=perf-"+str(len(elapsed)%100))
+            assert result["facts"]["inventory"]
+            elapsed.append(time.monotonic()-start)
+            time.sleep(.4)
+        return len(elapsed),round(sorted(elapsed)[int(len(elapsed)*.95)]*1000,2)
+
+    with ThreadPoolExecutor(2) as pool:
+        writes=pool.submit(run,"docker","compose","exec","-T","backend","python","-",input=MIXED,text=True)
+        reads=pool.submit(investigate)
+        stage(clients[:20], mix, 25, 1)
+        stage(clients, mix, 40, 2)
+        writes.result()
+        print("Workbench count and p95 ms",reads.result())
+    # Only exercise the throwaway project created below.
+    run("docker","compose","exec","-T","backend","python","-c",
+        "import storage\ntry: storage.hold_volume(storage.ROOT)\nexcept BlockingIOError: print('Second writer blocked')\nelse: raise RuntimeError('Missing lock')")
+    start=time.monotonic()
+    run("docker","compose","kill","-s","SIGKILL","backend")
+    run("docker","compose","up","-d","--no-deps","--wait","backend")
+    assert call(admin,"/readyz")["status"]=="ready"
+    assert call(admin,"/api/soc/workbench?alert_id=perf-0")["facts"]["inventory"]
+    assert not call(admin,"/api/enforcement")["live"]
+    print("Single-host writer recovery seconds",round(time.monotonic()-start,2))
 
 
 def stage(clients, paths, seconds, delay):

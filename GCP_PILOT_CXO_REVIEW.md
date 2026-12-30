@@ -1,5 +1,45 @@
 # Emberwatch | Board decision and enterprise product review
 
+## P1 release decision | 30 December 2026
+
+**Approve isolated evaluation with live dispatch disabled. Hold production enforcement.** This update covers the current three P1 workstreams defined in the 29 December integration review. Older roadmap tables remain historical. The shipped Docker profile explicitly turns off Google writes, including live recovery and provider fencing. No GCP credentials or target were supplied. All cloud responses used for enforcement testing were intercepted.
+
+[Upgrade and operator guide](UPGRADE.md) · [Deployment and recovery](DEPLOYMENT.md) · [Independent evidence](GCP_EVIDENCE.md)
+
+### Product and operational review
+
+| Owner | Implemented and tested | Remaining acceptance condition |
+| --- | --- | --- |
+| CISO and IAM | Current OIDC sessions can serve as operators and approvers. Fresh authorization checks blocked dispatch after an approved actor lost access. Retirement requires a local administrator and a separate eligible reviewer, a ticket, a 15-minute window and archived decision evidence. The old boundary loses its stored delegation key. Replacement credentials require a new scope and new approvals. | Confirm the customer's IdP and SCIM lifecycle against its own groups. Revoke obsolete keys at Google and account for backups. No cloud key was created or revoked by these tests. |
+| Product and cloud | The browser exercised stop, retirement and separately approved enrollment recovery. Old scopes remain disabled. Unresolved changes block retirement. A recovery vote cannot switch on cloud dispatch. | Service owners must independently reconcile held operations before recovery. Live operations remain subject to the earlier P0 conditions. |
+| SOC | The Workbench links visible firewall case IDs, revision and outcome to the alert. Earlier assessments are labeled separately when evidence changes. Missing asset, telemetry and exposure coverage produce explicit warnings. | Obtain analyst feedback on warning clarity, relevance and alert coverage with representative customer cases. History is limited to the latest eight entries within the same identity and access context. Pre-upgrade entries lack a cross-version index. |
+| CTO and operations | Streaming encrypted backup, sequence validation, legacy format support, post-restore freeze and single-host exclusive volume ownership. Six deployment checks covered a 128 MiB random payload, digest comparison, truncation, wrong key, reordering, replay, mixed frames and restore restrictions. | Run a drill at actual customer scale and RTO. This is single-host restart and writer exclusion. It does not provide automatic cross-host failover or distributed fencing. |
+| Enterprise customer | The customer ZIP includes migrations, setup, maintenance and operations guides. No installed data, credentials, test services or load fixtures are bundled. | Keep the deployment restricted to a dedicated local Docker volume. The exercise provides no sustained enterprise SLA, production audit attestation or external sign-off. |
+
+### Performance and validation
+
+The first mixed-load run showed that unrelated telemetry writes could invalidate the entire alert response. Transactional per-view revisions now refresh alerts on alert, asset identity and mapping changes. A regression test checks both reuse and invalidation. WebSocket clients are served concurrently with bounded sends.
+
+Local validation passed all 295 backend tests with temporary PostgreSQL databases, six deployment tests, the production build and the four browser runners covering authentication, scoped review, Google connections, gateway, Workbench, retirement and recovery.
+
+| Concurrent sessions | Final calls | Overall p95 | Alerts p95 before | Alerts p95 after |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 172 | 75 ms | 327 ms | 91 ms |
+| 20 | 471 | 244 ms | 2,181 ms | 329 ms |
+| 50 | 971 | 483 ms | 6,597 ms | 772 ms |
+
+All 1,614 paced calls returned HTTP 200 in the final fresh HTTPS Docker run. During the 20 and 50 session stages, the harness also made 133 Workbench reads (203 ms p95), ingested 22,500 synthetic events and processed 23,000 inventory row updates over approximately one minute. These are local persistence measurements. External connector retrieval and model generation were excluded. The test used 1,000 starting assets, 10,000 alerts, 50 MFA sessions and disposable volumes. CPU contention from parallel suites varied. The two runs are directional comparisons.
+
+- Telemetry and inventory batch commit p95 were 143.24 and 46.04 ms. Maximum measured write lock waits were 19.24 and 23.56 ms respectively. Full verification of a 5,000-event journal took up to 266.95 ms across 20 iterations. Repeat at longer durations and real tenant volumes before setting capacity targets.
+- Both runs blocked a second cooperating writer. Forced backend termination, restart, readiness and authenticated readback took 6.58 and 12.75 seconds respectively. The final run confirmed dispatch remained off. Validate recovery against the customer objective before deployment.
+- The 128 MiB cold drill used generated data with a SQLite control database. Recovered payload checksums matched. One concurrent run took 7.22 seconds to back up and 8.27 seconds to restore. This exercise does not model the customer's full database.
+- Reproduce from source with `python scripts/test_deployment.py`, the [test instructions](UPGRADE.md#validation) and `python scripts/load_release.py` after packaging. The harness terminates only the backend of its own disposable Compose project.
+
+**Release archive** — 176 files. SHA-256 `85a027edde983da1a2326416b08853c40fa1f90b58df66662059d43018617b21`. Manifest and checksum verified. Earlier review entries below document prior builds.
+
+---
+
+
 ## Independent evidence release gate | 29 December 2026
 
 **Hold production enforcement.** Publish this build for evaluation. The customer will supply the disposable Google Cloud project and access later. No live Google operation, permanent bucket lock or firewall change was attempted. This update supersedes the relevant findings below. It records an engineering assessment against the board criteria, without external certification.

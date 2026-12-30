@@ -124,6 +124,71 @@ class DeploymentTests(unittest.TestCase):
                 db.close()
 
 
+    def test_ordered_frames_and_legacy_recovery(self):
+        key = Fernet.generate_key()
+        def sample():
+            output = io.BytesIO()
+            writer = storage.EncryptedWriter(output, key)
+            writer.write(b"first")
+            writer.write(b"second")
+            writer.write(b"")
+            return output.getvalue().splitlines(keepends=True)
+        header, first, second, end = sample()
+        for parts in ([second, first, end], [first, first, end], [first, end],
+                      [first, sample()[2], end], [first, second, end, first]):
+            with self.assertRaises(ValueError):
+                storage.unpack_stream(io.BytesIO(header+b"".join(parts)), io.BytesIO(), key)
+        output = io.BytesIO()
+        storage.unpack_stream(io.BytesIO(Fernet(key).encrypt(b"legacy")), output, key)
+        self.assertEqual(output.read(), b"legacy")
+
+    def test_large_cold_restore_and_truncated_stream(self):
+        import hashlib
+        import time
+        with tempfile.TemporaryDirectory() as wd:
+            root=Path(wd)/"source"
+            target=Path(wd)/"recovered"
+            root.mkdir()
+            target.mkdir()
+            db=sqlite3.connect(root/storage.DB)
+            db.execute("CREATE TABLE audit_events (id INTEGER)")
+            db.close()
+            db=sqlite3.connect(root/"gcp-console.db")
+            db.executescript("CREATE TABLE control(frozen INTEGER); INSERT INTO control VALUES(0);"
+                             "CREATE TABLE gcp_pilot_scope(stopped INTEGER); INSERT INTO gcp_pilot_scope VALUES(0);")
+            db.close()
+            key=Fernet.generate_key()
+            digest=hashlib.sha256()
+            with (root/"records").open("wb") as out:
+                for _ in range(128):
+                    block=os.urandom(1024**2)
+                    digest.update(block)
+                    out.write(block)
+            with tempfile.TemporaryFile() as stream:
+                start=time.monotonic()
+                storage.backup(root,stream,key)
+                elapsed=time.monotonic()-start
+                stream.seek(0)
+                start=time.monotonic()
+                storage.restore(target,stream,key)
+                print("128 MiB cold backup %.2fs restore %.2fs"%(elapsed,time.monotonic()-start))
+                with (target/"records").open("rb") as content:
+                    actual=hashlib.sha256()
+                    for block in iter(lambda:content.read(1024**2),b""):
+                        actual.update(block)
+                    self.assertEqual(digest.digest(),actual.digest())
+                db=sqlite3.connect(target/"gcp-console.db")
+                self.assertEqual(db.execute("SELECT frozen,stopped FROM control,gcp_pilot_scope").fetchone(),(1,1))
+                db.close()
+                bad=Path(wd)/"incomplete"
+                bad.mkdir()
+                stream.seek(0)
+                stream.truncate(2048)
+                with self.assertRaises(ValueError):
+                    storage.restore(bad,stream,key)
+                self.assertFalse(any(bad.iterdir()))
+
+
 if __name__ == "__main__":
     unittest.main()
 
