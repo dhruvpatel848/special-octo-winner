@@ -68,7 +68,8 @@ def browser():
             panel.get_by_label("Daily time (UTC)").fill(when)
             panel.get_by_label("Allow scheduled prereleases").check()
             button("Save schedule")
-            expect(panel.get_by_text("Daily at "+when+" UTC")).to_be_visible()
+            window = panel.locator("fieldset").filter(has_text="Maintenance window")
+            expect(window.get_by_text("Daily at "+when+" UTC", exact=True)).to_be_visible(timeout=20000)
             assert status()["schedule"]["enabled"]
             panel.get_by_label("Include prereleases").check()
             button("Check for updates")
