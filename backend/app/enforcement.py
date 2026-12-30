@@ -61,6 +61,7 @@ def migrate():
         db.execute("INSERT OR IGNORE INTO control VALUES(1,0)")
         db.execute("""CREATE TABLE IF NOT EXISTS journal(
             seq INTEGER PRIMARY KEY, scope TEXT, recorded REAL, actor TEXT, event TEXT, data TEXT, signature TEXT)""")
+        db.execute("CREATE INDEX IF NOT EXISTS review_policy_history ON journal(event,scope,seq)")
         db.execute("""CREATE TABLE IF NOT EXISTS review_templates(
             id TEXT PRIMARY KEY, name TEXT NOT NULL, steps TEXT NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS review_retired(id TEXT PRIMARY KEY)")
@@ -274,6 +275,61 @@ def current_templates(db):
                 WHERE id NOT IN (SELECT id FROM review_retired) ORDER BY name COLLATE NOCASE""")]
 
 
+def signed_template(db, template_id):
+    template = next((t for t in current_templates(db) if t["id"] == template_id), None)
+    if not template:
+        raise HTTPException(409, "Checklist unavailable. Refresh and choose an active checklist.")
+    entry = db.execute("""SELECT event, data FROM journal WHERE event IN ('template_created','template_retired')
+                          AND json_extract(data, '$.id')=? ORDER BY seq DESC LIMIT 1""", (template_id,)).fetchone()
+    if not entry or entry["event"] != "template_created" or json.loads(entry["data"]) != template:
+        raise HTTPException(409, "Checklist differs from its signed record. Review the journal.")
+    return template
+
+
+class ReviewPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    scope: pilot.Identifier
+    version: int = Field(ge=0)
+    template_id: str = Field(max_length=36)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=240)]
+
+
+def review_policy(db, scope):
+    # The append-only journal is the single source of truth. A cleared requirement
+    # still has a distinct revision so old clients cannot unknowingly submit.
+    row = db.execute("""SELECT data FROM journal WHERE event='review_policy' AND scope=?
+                        ORDER BY seq DESC LIMIT 1""", (scope,)).fetchone()
+    if not row:
+        return {"version": 0, "template_id": ""}
+    data = json.loads(row[0])
+    return {"version": data["version"], "template_id": data["template_id"]}
+
+
+@router.post("/review-policy")
+def set_review_policy(body: ReviewPolicy, request: Request):
+    actor = admin(request)
+    if not body.reason.isprintable():
+        raise HTTPException(422, "Give a single-line reason for changing the requirement.")
+    with storage().transaction() as db:
+        verify_chain(db)
+        row = db.execute("""SELECT b.*, s.stopped FROM boundaries b JOIN gcp_pilot_scope s ON s.id=b.id
+                            WHERE b.id=?""", (body.scope,)).fetchone()
+        if not row or frozen(db) or row["stopped"] or decrypt(row).get("retired"):
+            raise HTTPException(409, "Choose an active registered boundary.")
+        if db.execute("SELECT 1 FROM gcp_pilot_case WHERE scope=? AND status != 'cancelled'",
+                      (body.scope,)).fetchone():
+            raise HTTPException(409, "Review requirements are locked once a change is requested unless cancelled.")
+        current = review_policy(db, body.scope)
+        if current["version"] != body.version or current["template_id"] == body.template_id:
+            raise HTTPException(409, "Refresh and review the current checklist policy before changing it.")
+        if body.template_id:
+            signed_template(db, body.template_id)
+        updated = {"version": body.version + 1, "template_id": body.template_id}
+        record(db, body.scope, actor.principal, "review_policy",
+               {**updated, "previous": current["template_id"], "reason": body.reason})
+        return updated
+
+
 @router.post("/templates")
 def create_template(body: Checklist, request: Request):
     actor = admin(request)
@@ -300,6 +356,9 @@ def retire_template(template_id: str, request: Request):
         verify_chain(db)
         if not any(t["id"] == template_id for t in current_templates(db)):
             raise HTTPException(409, "Checklist unavailable. Refresh the template list.")
+        for row in db.execute("SELECT id FROM boundaries WHERE id NOT IN (SELECT id FROM retired)"):
+            if review_policy(db, row["id"])["template_id"] == template_id:
+                raise HTTPException(409, "A boundary requires this checklist. Change its policy or retire that boundary first.")
         db.execute("INSERT INTO review_retired VALUES(?)", (template_id,))
         record(db, "", actor.principal, "template_retired", {"id":template_id})
     return {"retired":template_id}
@@ -311,11 +370,15 @@ class ReviewDecision(pilot.RevisionEvent):
 
 class ConsolePilot(pilot.Pilot):
     def prepare_case(self, db, case):
+        # Called after chain verification inside the transaction that opens
+        # the case. Policy updates and retirements cannot race this check.
+        policy = review_policy(db, self.scope.id)
+        if self.policy_version != policy["version"] or (
+                policy["template_id"] and self.template_id != policy["template_id"]):
+            raise HTTPException(409, "Refresh and confirm this boundary's current checklist requirement.")
+        case["review_policy"] = policy
         if self.template_id:
-            template = next((t for t in current_templates(db) if t["id"] == self.template_id), None)
-            if not template:
-                raise HTTPException(409, "Checklist unavailable. Refresh and choose an active checklist.")
-            case["checklist"] = template
+            case["checklist"] = signed_template(db, self.template_id)
         return case
 
     def save(self, db, scope, case):
@@ -333,8 +396,9 @@ class ConsolePilot(pilot.Pilot):
                 raise HTTPException(409, "Pinned evidence destination changed.")
         require_archive()
 
-    def __init__(self, plan, request, template_id=""):
+    def __init__(self, plan, request, template_id="", policy_version=0):
         self.template_id = template_id
+        self.policy_version = policy_version
         self.plan = plan
         self.request = request
         self.actor = request.state.principal
@@ -407,7 +471,9 @@ class ConsolePilot(pilot.Pilot):
             raise HTTPException(409, "Legacy scope lacks independent monitoring.")
         opened = db.execute("""SELECT detail FROM gcp_pilot_audit
             WHERE scope=? AND case_id=? AND kind='opened'""", (scope.id, case["id"])).fetchone()
-        if not opened or json.loads(opened[0]).get("checklist") != case.get("checklist"):
+        original = json.loads(opened[0]) if opened else {}
+        if (not opened or original.get("checklist") != case.get("checklist")
+                or original.get("review_policy") != case.get("review_policy")):
             raise HTTPException(409, "Review requirements differ from the original request.")
         if event.kind == "approve" and getattr(event, "attested", []) != case.get("checklist", {}).get("steps", []):
             raise HTTPException(409, "Review and confirm every checklist step for this request.")
@@ -520,7 +586,8 @@ def state(request: Request):
             item = db.execute("SELECT case_data FROM gcp_pilot_case WHERE scope=? ORDER BY rowid DESC LIMIT 1",
                               (row["id"],)).fetchone()
             stopped = db.execute("SELECT stopped FROM gcp_pilot_scope WHERE id=?", (row["id"],)).fetchone()[0]
-            scopes.append({"review":public(plan), "case":json.loads(item[0]) if item else None, "stopped":bool(stopped)})
+            scopes.append({"review":public(plan), "case":json.loads(item[0]) if item else None,
+                           "policy":review_policy(db, row["id"]), "stopped":bool(stopped)})
         pending = [dict(r) for r in db.execute("""SELECT id,scope,requester,reviewer,reason,expires
             FROM lifecycle WHERE status='pending' AND expires>? AND (requester=? OR reviewer=?)""",
             (time.time(),actor.principal,actor.principal))]
@@ -560,6 +627,7 @@ class Step(BaseModel):
     confirm: str = Field(default="", max_length=100)
     reason: str = Field(default="", max_length=240)
     template_id: str = Field(default="", max_length=36)
+    policy_version: int = Field(default=0, ge=0)
     attested: list[ReviewItem] = Field(default_factory=list, max_length=12)
 
 
@@ -584,7 +652,7 @@ def step(body: Step, request: Request):
         raise HTTPException(403,"Named operator required.")
     if (body.template_id and action != "request") or (body.attested and action != "approve"):
         raise HTTPException(422, "Select a checklist on request and attest only when approving.")
-    runner = ConsolePilot(plan, request, body.template_id)
+    runner = ConsolePilot(plan, request, body.template_id, body.policy_version)
     scope = runner.scope
     cid = body.case_id
     with runner.storage.transaction() as db:

@@ -23,6 +23,18 @@ Open [Emberwatch](http://127.0.0.1:8080) on that host and choose **Activate acco
 
 For shared use, put a trusted HTTPS ingress on the same host in front of the loopback listener. Forward the original browser Origin, cookies and WebSocket upgrade headers. Set `AEGIS_ORIGIN` to the exact HTTPS browser origin without a trailing slash and rerun `up`. Use `AEGIS_PORT` to change the local port. Never expose plain HTTP to a network. Restrict ingress by identity and network and enforce authentication rate limits at the ingress. Keep the Docker host, logs, storage and destination allowlists under customer control.
 
+## Startup and support diagnostics
+
+Use `python scripts/deploy.py up` for first installation and upgrades. The launcher builds both images before timing readiness. It starts the backend alone and checks Docker health, then starts nginx and checks readiness through the proxy. It checks both services again before declaring success. A second start reuses the same project and volume. Stop the old release and back up before upgrading.
+
+Each service has a separate 240-second readiness window. For slow migrations set an explicit window, for example `python scripts/deploy.py up --wait-seconds 600` (15 to 1800 seconds). Builds, Docker command startup and final inspection are separate. A health check continues to test the real readiness endpoint. A slow poll may extend the wall-clock wait by a probe. The launcher never resets a volume or repeatedly restarts a failing service.
+
+Run `python scripts/deploy.py diagnose` in the same directory and Compose project. Exit code zero requires two healthy running services. The report contains service states, consecutive probe failures, restart counts, memory termination flags and exit codes. It excludes Docker logs, probe bodies, environment variables, host paths and customer identifiers. Review it before sharing. No support access is granted. Keep logs and credentials local.
+
+- **Unavailable or absent** — check Docker Desktop or Engine, project selection and the original configuration.
+- **Starting or unhealthy** — inspect local migration progress, free disk space, volume ownership and the backend readiness endpoint. For nginx, verify TLS permissions and backend health. Do not bypass health checks.
+- **Restarting, exited or memory termination** — check host memory, incompatible database versions and competing volume writers. Correct the cause before running the launcher again. If a failed start left a backend running, use `docker compose stop` before storage maintenance.
+
 ## Production HTTPS
 
 Use direct TLS or an existing trusted ingress. Configure the final origin **before** activating accounts and registering OIDC or SCIM endpoints. Use a dedicated DNS name, restrict the firewall to approved networks and apply sign-in rate limits at the edge.

@@ -1,5 +1,25 @@
 # Emberwatch | Board decision and enterprise product review
 
+## P3 evaluation | 30 December 2026
+
+**Controlled evaluation only. Keep live Google dispatch off.** Gate D deferred P3 without a feature list. This engineering pass interprets the request as progressing two explicitly deferred areas, workflow customization and support for isolated installations. It does not establish commercial expansion criteria, shared tenancy, a general automation builder or authority for autonomous cloud writes.
+
+[Startup and support instructions](DEPLOYMENT.md#startup-and-support-diagnostics) · [Review policy setup](UPGRADE.md#case-operations)
+
+| Perspective | Delivered and checked | Remaining risk |
+| --- | --- | --- |
+| Product and SOC | An administrator can require a reusable checklist on an individual registered boundary. The operator sees the fixed steps. Every reviewer must attest independently. The browser exercised this through approval, intercepted change, rollback, ticket readback, emergency stop and retirement. | No policy is added retroactively. Existing boundaries start with optional steps. A human attestation alone cannot verify that work was performed. |
+| CISO and cloud | The server checks the current journal version, active template and signed creation record during request creation. Changes require an unrestricted local administrator and recorded reason. Stale requests, bypass attempts and retirement of bound templates are rejected. Active reviews lock policy edits. | Restrict administrator access. The administrator can clear a requirement before a request or following cancellation. No live provider or customer identity validation was performed. All earlier P0 gates stand. |
+| CTO and operations | The launcher builds first, then waits separately for backend and frontend health, with a final paired check. A diagnostic command reports allowlisted health and resource failure fields. It never exports environment values, raw logs or health probe bodies. The test runner reserves separate local port ranges after overlapping test runs conflicted. | The old failure only recorded a Compose dependency timeout. Its host-level cause could not be reconstructed. The new launcher replaces that wait path. It cannot guarantee healthy startup during prolonged host pauses, storage failures or exhausted resources. |
+| Enterprise customer | From a clean extracted ZIP on Docker, the backend was observed healthy after 14 seconds and the frontend after another 7 seconds, excluding builds. A second isolated project injected a 32-second backend delay. A 15-second limit correctly kept the frontend absent. A retry with 120 seconds per service reached healthy status. Both test projects were removed. | The diagnostic report is local and read-only. No remote support identity, cross-host failover or service-level guarantee is included. Evaluate representative upgrade sizes and run a restore drill before rollout. |
+
+### Validation record
+
+- All 305 backend tests passed with temporary PostgreSQL databases after correcting the scoped-user test fixture and isolating colliding test services. Ten deployment tests passed. The production browser build passed. ServiceNow and Google responses were intercepted for workflow testing. The customer profile pins Google dispatch off. No customer credential, cloud change or external ticket write was used.
+- HTTPS load testing against the unmodified ZIP returned HTTP 200 on 1,630 of 1,630 measured reads. At 4, 20 and 50 clients overall p95 was 55, 219 and 547 ms. At 50 clients alert p95 was 558 ms. The concurrent Workbench recorded 134 reads at 203 ms p95. The second writer was blocked. Forced single-host restart through readback took 12.91 seconds. This is a short local drill.
+- Test commands from the source repository include `python scripts/test_deployment.py`, `python scripts/test_startup.py` for deliberate delay on loopback port 18444, and `python scripts/load_release.py` for HTTPS load on 18443. Place the released ZIP and checksum in `release/` before running the Docker tests. Use a disposable Docker host.
+- All 179 packaged files matched source and the ZIP passed CRC and digest checks. SHA-256 `f5c4f7c8a45dbca9befa9bf4efccbb6ed0d755b60d4134e4ec9aa103ca521000`.
+
 ## P2 release decision | 30 December 2026
 
 **Approve controlled evaluation. Keep Google Cloud enforcement off.** This release addresses the three competitive priorities from the 29 December integration review. The historical partner trials and production gates remain open. The observation ZIP explicitly disables Google dispatch. No production credentials, ticket writes or live cloud changes were used for validation.

@@ -134,6 +134,7 @@ jobs:
           python3 -m pip install PyOTP==2.12.5
           python3 scripts/deploy.py init
           python3 scripts/deploy.py up
+          python3 scripts/deploy.py diagnose
           curl -fsS http://127.0.0.1:8080/healthz
           curl -fsS http://127.0.0.1:8080/ | grep -q 'id="root"'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/command)" = 401

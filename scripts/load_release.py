@@ -362,7 +362,9 @@ def main():
         run(*deploy, "check")
         try:
             run(*deploy, "up")
+            run(*deploy, "diagnose")
             exercise(root, run)
+            run(*deploy, "diagnose")
         finally:
             run("docker", "compose", "down", "--volumes", "--rmi", "local")
 

@@ -444,3 +444,87 @@ def test_sso_deprovision_during_approval(client,setup,provider):
     step("ops","execute",409)
     assert not f.compute.requests
     assert client.get(BASE).status_code==401
+
+
+def test_required_checklist_and_explicit_clear(client, setup, monkeypatch):
+    actors, body, f = setup
+    monkeypatch.setattr(console, "dispatch_enabled", lambda: False)
+    step, _, call = exercise(client, setup)
+    template = call("admin", "/templates", {"name":"Owner approval", "steps":["Check ownership"]})
+    secondary = call("admin", "/templates", {"name":"Other", "steps":["Check service"]})
+    setting = dict(scope=body["scope"], template_id=template["id"], version=0, reason="Require owner check")
+    for name in ("ops", "owner", "security"):
+        call(name, "/review-policy", setting, 403)
+    call("admin", "/review-policy", setting, 409)
+    step("owner", "reject", reason="Revise review policy")
+    with monkeypatch.context() as local:
+        local.setattr(console.resource_access, "resolve", lambda user: (None, {"remediation":{"scope-a"}, "approvals":set()}))
+        call("admin", "/review-policy", setting, 403)
+    for changes, status in [({"version":-1},422), ({"reason":"short"},422), ({"scope":"unknown"},409),
+                            ({"template_id":"missing"},409), ({"reason":"Bad\nreason"},422)]:
+        call("admin", "/review-policy", {**setting, **changes}, status)
+    policy = call("admin", "/review-policy", setting)
+    assert policy == dict(template_id=template["id"], version=1)
+    call("admin", "/review-policy", {**setting,"template_id":secondary["id"]}, 409)
+    console.migrate()
+    def visible():
+        return client.get(BASE, headers=actors["ops"]).json()["scopes"][0]
+    assert visible()["policy"] == policy
+    retire = f"/templates/{template['id']}/retire"
+    call("admin", retire, {}, 409)
+    request = dict(scope=body["scope"],action="request")
+    pinned = dict(request, policy_version=1, template_id=template["id"])
+    for payload in [request, {**pinned, "policy_version":0}, {**pinned,"template_id":""},
+                    {**pinned, "template_id":secondary["id"]}]:
+        call("ops", "/step", payload, 409)
+    case = call("ops", "/step", pinned)
+    assert case["review_policy"] == policy and case["checklist"] == template
+    clear = {**setting,"version":1,"template_id":"","reason":"Owner requirement expired"}
+    call("admin", "/review-policy", clear, 409)
+    call("admin", retire, {}, 409)
+    assert visible()["case"] == case
+    call("owner", "/step", dict(scope=body["scope"],case_id=case["id"],action="reject",reason="Cancel change"))
+    assert call("admin", "/review-policy", clear) == dict(version=2,template_id="")
+    call("ops", "/step", pinned, 409)
+    call("ops", "/step", request, 409)
+    call("admin", retire, {})
+    assert "checklist" not in call("ops", "/step", dict(request,policy_version=2))
+    events = client.get(BASE+"/audit", headers=actors["admin"]).json()["events"]
+    edits = [e["data"] for e in events if e["event"] == "review_policy"]
+    assert [e["reason"] for e in edits] == [clear["reason"],setting["reason"]]
+    assert edits[0]["previous"] == template["id"]
+    assert not f.compute.requests
+
+
+def test_stop_and_retirement_with_required_policy(client, setup, monkeypatch):
+    actors, body, f = setup
+    monkeypatch.setattr(console, "dispatch_enabled", lambda: False)
+    step, _, call = exercise(client, setup)
+    step("owner", "reject", reason="Add requirement")
+    template = call("admin", "/templates", {"name":"Safe change","steps":["Check plan"]})
+    policy = dict(scope=body["scope"], version=0, template_id=template["id"],reason="Require change plan")
+    call("admin","/review-policy",policy)
+    call("admin","/stop",dict(confirm="STOP",reason="Rotate credentials"))
+    clear = {**policy,"version":1,"template_id":""}
+    call("admin","/review-policy",clear,409)
+    retire = f"/templates/{template['id']}/retire"
+    call("admin", retire, {}, 409)
+    for sid in (body["scope"],""):
+        token = call("admin","/lifecycle",dict(scope=sid,reviewer="owner",reason="CHG-003 key replacement"))
+        call("owner","/lifecycle/decide",dict(**token,approve=True,confirm=sid or "REARM"))
+    call("admin","/review-policy",clear,409)
+    call("admin",retire,{})
+    assert not f.compute.requests
+
+
+def test_template_history_disagreement_blocks_new_requests(client, setup, monkeypatch):
+    monkeypatch.setattr(console, "dispatch_enabled", lambda: False)
+    step, _, call = exercise(client, setup)
+    step("owner", "reject", reason="Add requirement")
+    template = call("admin", "/templates", {"name":"Safe change","steps":["Check plan"]})
+    policy = dict(scope="scope-1", version=0, template_id=template["id"],reason="Require review")
+    call("admin","/review-policy",policy)
+    with console.storage().transaction() as db:
+        db.execute("DROP TRIGGER prevent_review_templates_UPDATE")
+        db.execute("UPDATE review_templates SET steps='[]'")
+    call("ops","/step",dict(scope="scope-1",action="request",template_id=template["id"],policy_version=1),409)

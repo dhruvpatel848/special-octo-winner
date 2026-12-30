@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 import secrets
 import ssl
+import time
 import subprocess
 from urllib.parse import urlsplit
 
@@ -31,6 +32,70 @@ def initialize():
 
 def compose(*args, **kwargs):
     return subprocess.run(["docker", "compose", "-f", "docker-compose.yml", *args], cwd=ROOT, check=True, **kwargs)
+
+
+SERVICES = ("backend", "frontend")
+STATE_FORMAT = ("{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}} "
+                "{{.State.Health.FailingStreak}}{{else}}none 0{{end}} "
+                "{{.RestartCount}} {{.State.OOMKilled}} {{.State.ExitCode}}")
+
+
+def service_state(service):
+    # Allowlist fields at source. Docker logs, probe output and Config.Env may contain secrets.
+    try:
+        ids = compose("ps", "--all", "-q", service, capture_output=True, timeout=10).stdout.split()
+        if not ids:
+            return {"status": "absent"}
+        if len(ids) != 1 or not re.fullmatch(rb"[0-9a-f]{12,64}", ids[0]):
+            return {"status": "ambiguous"}
+        info = subprocess.run(["docker", "inspect", "--type", "container", "--format", STATE_FORMAT,
+                               ids[0].decode("ascii")], check=True, capture_output=True, timeout=10)
+        status, health, failures, restarts, oom, exit_code = info.stdout.decode("ascii").split()
+        if status not in {"created","running","restarting","paused","exited","dead","removing"} or (
+                health not in {"none","starting","healthy","unhealthy"} or oom not in {"true","false"}):
+            return {"status": "unavailable"}
+        return dict(status=status, health=health, failed_checks=int(failures), restarts=int(restarts),
+                    out_of_memory=oom == "true", exit_code=int(exit_code))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"status": "unavailable"}
+
+
+def healthy(state):
+    return state["status"] == "running" and state.get("health") == "healthy"
+
+
+def diagnostics():
+    return {service: service_state(service) for service in SERVICES}
+
+
+def wait_ready(service, seconds):
+    start = time.monotonic()
+    last = None
+    while True:
+        state = service_state(service)
+        elapsed = time.monotonic() - start
+        if state != last:
+            print(f"{service} after {elapsed:.0f}s {json.dumps(state)}", flush=True)
+            last = state
+        if healthy(state):
+            return
+        if state["status"] in {"dead", "exited", "paused", "ambiguous"} or state.get("health") == "none":
+            raise RuntimeError(f"{service} cannot become ready. Check the container state and health check.")
+        if elapsed >= seconds:
+            raise RuntimeError(f"{service} did not become healthy in {seconds}s. "
+                               "Check host memory, volume access and local logs before retrying.")
+        time.sleep(min(3, seconds - elapsed))
+
+
+def start_stack(seconds):
+    # Build time must not consume either service's readiness budget.
+    compose("build", *SERVICES)
+    for service in SERVICES:
+        compose("up", "--detach", "--no-build", "--no-deps", service)
+        wait_ready(service, seconds)
+    report = diagnostics()
+    if not all(healthy(state) for state in report.values()):
+        raise RuntimeError("A service lost readiness during startup. Inspect both services.")
 
 
 def check_installation(parser):
@@ -77,9 +142,16 @@ def check_installation(parser):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["init", "up", "check", "backup", "restore"])
+    parser.add_argument("operation", choices=["init", "up", "check", "backup", "restore", "diagnose"])
     parser.add_argument("file", type=Path, nargs="?")
+    parser.add_argument("--wait-seconds", type=int, default=240, help="Readiness budget per service, excluding builds")
     args = parser.parse_args()
+    if not 15 <= args.wait_seconds <= 1800:
+        parser.error("Use 15 to 1800 seconds per service.")
+    if args.operation == "diagnose":
+        report = diagnostics()
+        print(json.dumps(report, indent=2))
+        raise SystemExit(0 if all(healthy(state) for state in report.values()) else 1)
     if args.operation == "init":
         initialize()
         return
@@ -90,7 +162,11 @@ def main():
     else:
         compose("config", "--quiet")
     if args.operation == "up":
-        compose("up", "--build", "--wait", "--wait-timeout", "240")
+        try:
+            start_stack(args.wait_seconds)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            print(json.dumps(diagnostics(), indent=2))
+            parser.error(f"{exc} Run python scripts/deploy.py diagnose for service status.")
         print("Open AEGIS_ORIGIN from .env and select Activate account for first sign-in.")
     elif args.operation in ("backup", "restore"):
         if not args.file:

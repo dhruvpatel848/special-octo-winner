@@ -10,6 +10,23 @@ from pathlib import Path
 import psycopg
 
 
+def reserve_test_range():
+    # Reserve a sixth port as a lease for this runner while its five services start and stop.
+    from contextlib import ExitStack
+    for _ in range(100):
+        base = 20000 + 6 * secrets.randbelow(1500)
+        lease = socket.socket()
+        try:
+            lease.bind(("127.0.0.1", base + 5))
+            with ExitStack() as probes:
+                for offset in range(5):
+                    probes.enter_context(socket.socket()).bind(("127.0.0.1", base + offset))
+            return base, lease
+        except OSError:
+            lease.close()
+    raise RuntimeError("No free local test port range")
+
+
 def run():
     binaries = Path(os.environ["PG_BIN"]).resolve()
     backend = Path(__file__).resolve().parents[1] / "backend"
@@ -34,7 +51,10 @@ def run():
                 db.execute("CREATE DATABASE pilot")
             env = dict(os.environ, DEFENCE_TEST_POSTGRES_DSN=base+"ledger",
                        GCP_PILOT_IO_TEST_POSTGRES_DSN=base+"pilot")
-            return subprocess.call([sys.executable, "-m", "pytest", *sys.argv[1:]], cwd=backend, env=env)
+            base_port, lease = reserve_test_range()
+            with lease:
+                env.setdefault("TEST_SANDBOX_BASE_PORT", str(base_port))
+                return subprocess.call([sys.executable, "-m", "pytest", *sys.argv[1:]], cwd=backend, env=env)
         finally:
             subprocess.run([*control, "-m", "fast", "stop"], check=True)
 

@@ -16,6 +16,54 @@ import storage
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_service_budgets_independent_of_build_and_previous_service(self):
+        now = [0]
+        def compose(*args):
+            now[0] += 500 if args[0] == "build" else 10
+        ready = dict(status="running", health="healthy")
+        slow = dict(status="running", health="starting")
+        states = [slow, slow, ready, slow, slow, ready, ready, ready]
+        with mock.patch.object(deploy, "compose", side_effect=compose) as calls, \
+             mock.patch.object(deploy, "service_state", side_effect=states), \
+             mock.patch.object(deploy.time, "monotonic", side_effect=lambda: now[0]), \
+             mock.patch.object(deploy.time, "sleep", side_effect=lambda secs: now.__setitem__(0, now[0]+secs)):
+            deploy.start_stack(7)
+        self.assertEqual(calls.call_args_list, [
+            mock.call("build", "backend", "frontend"),
+            mock.call("up", "--detach", "--no-build", "--no-deps", "backend"),
+            mock.call("up", "--detach", "--no-build", "--no-deps", "frontend")])
+
+    def test_startup_blocks_frontend_on_failure(self):
+        for state in [{"status":"exited"}, {"status":"running", "health":"none"},
+                      {"status":"unavailable"}, {"status":"running", "health":"unhealthy"}]:
+            with mock.patch.object(deploy, "compose") as calls, \
+                 mock.patch.object(deploy, "service_state", return_value=state), \
+                 mock.patch.object(deploy.time, "monotonic", side_effect=[0, 11]), \
+                 self.assertRaises(RuntimeError):
+                deploy.start_stack(10)
+            self.assertEqual(calls.call_count, 2)
+            self.assertEqual(calls.call_args.args[-1], "backend")
+
+    def test_final_recheck_and_probe_retry(self):
+        ready = dict(status="running", health="healthy")
+        states = [{"status":"unavailable"}, ready, ready, {"status":"restarting"}, ready]
+        with mock.patch.object(deploy, "compose"), mock.patch.object(deploy.time, "sleep"), \
+             mock.patch.object(deploy, "service_state", side_effect=states), \
+             self.assertRaisesRegex(RuntimeError, "lost readiness"):
+            deploy.start_stack(15)
+
+    def test_support_allowlist(self):
+        with mock.patch.object(deploy, "compose", return_value=mock.Mock(stdout=b"a"*64)), \
+             mock.patch.object(deploy.subprocess, "run") as probe:
+            probe.return_value.stdout = b"running healthy 0 2 false 0"
+            state = deploy.service_state("backend")
+            self.assertTrue(deploy.healthy(state))
+            self.assertEqual(state["restarts"], 2)
+            probe.return_value.stdout = b"running secret 0 0 true 0"
+            self.assertEqual(deploy.service_state("backend"), {"status":"unavailable"})
+            probe.side_effect = subprocess.TimeoutExpired("sensitive", 10)
+            self.assertEqual(deploy.service_state("backend"), {"status":"unavailable"})
+
     def test_installation_preflight(self):
         backup = Fernet.generate_key().decode()
         env = dict(EMBER_ADMIN_EMAIL="owner@example.org", AEGIS_ORIGIN="http://127.0.0.1:8080",

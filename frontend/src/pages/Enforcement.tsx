@@ -141,7 +141,41 @@ function Audit({scope}:{scope:string}){
   </section>
 }
 
-function BoundaryRow({templates,item,refresh,frozen,live}:{templates:Checklist[],item:any,refresh:()=>void,frozen:boolean,live:boolean}){
+function ReviewPolicy({item,templates,refresh}:{item:any,templates:Checklist[],refresh:()=>void}){
+  const {policy,review}=item
+  const [selection,select]=useState<string>(policy.template_id)
+  const [reason,setReason]=useState('')
+  const [busy,wait]=useState(false)
+  const [error,fail]=useState('')
+  async function save(){
+    wait(true);fail('')
+    try{
+      await post('/review-policy',{scope:review.scope.id,version:policy.version,template_id:selection,reason})
+      refresh()
+    }catch(e){fail((e as Error).message)}finally{wait(false)}
+  }
+  const selected=templates.find(t=>t.id===selection)
+  return <fieldset disabled={busy} className="space-y-3 rounded-lg bg-ink-800 p-4">
+    <h4 className="font-medium">Review policy · version {policy.version}</h4>
+    <p className={muted}>Applies to the next request. Every assigned reviewer must confirm the required steps. Standard approval rules always apply.</p>
+    <div className="grid gap-3 text-sm md:grid-cols-2">
+      <label className="grid gap-1">Required checklist
+        <Select value={selection} onChange={e=>select(e.target.value)}>
+          <option value="">Operator chooses optional steps</option>
+          {templates.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
+        </Select>
+      </label>
+      <label>Policy change reason<Input value={reason} maxLength={240} onChange={e=>setReason(e.target.value)}/></label>
+    </div>
+    {selected&&<ol className="list-inside list-decimal text-sm text-ink-200">{selected.steps.map(step=><li key={step}>{step}</li>)}</ol>}
+    {selection!==policy.template_id&&<Button variant={selection?'secondary':'danger'} disabled={reason.trim().length<8} onClick={save}>
+      {selection?'Require checklist':'Remove requirement'}
+    </Button>}
+    {error&&<p role="alert" className="text-warn">{error}</p>}
+  </fieldset>
+}
+
+function BoundaryRow({canManage,templates,item,refresh,frozen,live}:{canManage:boolean,templates:Checklist[],item:any,refresh:()=>void,frozen:boolean,live:boolean}){
   const {role,principal}=useSession()
   const {review:r,case:c,stopped}=item
   const [audit,show]=useState(false)
@@ -149,7 +183,9 @@ function BoundaryRow({templates,item,refresh,frozen,live}:{templates:Checklist[]
   const [reason,explain]=useState('')
   const [busy,wait]=useState(false)
   const [error,fail]=useState('')
-  const [template,setTemplate]=useState('')
+  const [optional,setTemplate]=useState('')
+  const required=item.policy.template_id
+  const template=required||optional
   const [checks,setChecks]=useState<string[]>([])
   useEffect(()=>{setChecks([]);type('');explain('')},[c?.id,c?.proofs.policy_read?.revision])
   const checklist:Checklist|undefined=c?.checklist
@@ -165,6 +201,7 @@ function BoundaryRow({templates,item,refresh,frozen,live}:{templates:Checklist[]
     fail('');wait(true)
     try{
       await post('/step',{scope:r.scope.id,action,confirm,reason,
+        ...(action==='request'?{policy_version:item.policy.version}:{}),
         template_id:action==='request'?template:'',
         attested:action==='approve'?steps.filter(step=>checks.includes(step)):[],
         revision:revision??'',case_id:c?.id??''})
@@ -178,6 +215,7 @@ function BoundaryRow({templates,item,refresh,frozen,live}:{templates:Checklist[]
     </summary>
     <div className="mt-4 space-y-4">
       <Plan review={r}/>
+      {canManage&&active&&(!c||s==='cancelled')&&<ReviewPolicy key={item.policy.version} item={item} templates={templates} refresh={refresh}/>}
       {c&&<>
         <p className={muted}>Case {c.id} · Challenge {c.challenge} · Operation {c.effect_operation??'baseline'}</p>
         <div className="grid gap-3 sm:grid-cols-3">
@@ -194,11 +232,12 @@ function BoundaryRow({templates,item,refresh,frozen,live}:{templates:Checklist[]
       <fieldset disabled={busy} className="space-y-3">
         {operator&&active&&(!c||s==='cancelled')&&templates.length>0&&<>
           <label className="grid gap-1 text-sm">Approval checklist
-            <Select value={template} onChange={e=>setTemplate(e.target.value)}>
+            <Select disabled={!!required} value={template} onChange={e=>setTemplate(e.target.value)}>
               <option value="">Standard approval only</option>
               {templates.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
             </Select>
           </label>
+          {required&&<p className={muted}>Required by review policy · version {item.policy.version}</p>}
           <ol className="list-inside list-decimal text-sm text-ink-300">{templates.find(t=>t.id===template)?.steps.map(step=><li key={step}>{step}</li>)}</ol>
         </>}
         {checklist&&<div className="space-y-2 rounded-xl bg-ink-800 p-4">
@@ -340,7 +379,7 @@ export function Enforcement(){
       {data&&!data.scopes.length&&<p className={muted}>No assigned boundaries. No GCP changes are enabled for this account.</p>}
       {data&&!data.live&&<p className="text-amber-200">Live dispatch disabled by deployment. Reviews cannot change Google Cloud.</p>}
       {data&&<Lifecycle data={data} admin={admin} reload={()=>void reload()}/>}
-      {data?.scopes.map((item:any)=>item.review.retired?<p key={item.review.scope.id} className={muted}>{item.review.scope.id} · Retired</p>:<BoundaryRow templates={data.templates} key={item.review.scope.id} item={item} live={data.live} frozen={data.frozen} refresh={()=>void reload()}/>)}
+      {data?.scopes.map((item:any)=>item.review.retired?<p key={item.review.scope.id} className={muted}>{item.review.scope.id} · Retired</p>:<BoundaryRow canManage={data.can_manage} templates={data.templates} key={item.review.scope.id} item={item} live={data.live} frozen={data.frozen} refresh={()=>void reload()}/>)}
     </CardBody>
   </Card>
 }
