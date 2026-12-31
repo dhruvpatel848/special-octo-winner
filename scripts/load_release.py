@@ -96,7 +96,7 @@ with storage().transaction() as db:
 def writer(index):
     latencies=[]
     waits=[]
-    end=time.monotonic()+60
+    end=time.monotonic()+duration
     while time.monotonic()<end:
         start=time.monotonic()
         with session_scope() as db:
@@ -141,7 +141,7 @@ def call(client, path, body=None, expected=200):
     return res.json()
 
 
-def exercise(root, run):
+def exercise(root, run, duration):
     def session():
         client = requests.Session()
         client.trust_env = False
@@ -227,7 +227,7 @@ def exercise(root, run):
     ]
     def investigate():
         elapsed=[]
-        end=time.monotonic()+60
+        end=time.monotonic()+duration
         while time.monotonic()<end:
             start=time.monotonic()
             result=call(admin,"/api/soc/workbench?alert_id=perf-"+str(len(elapsed)%100))
@@ -237,10 +237,11 @@ def exercise(root, run):
         return len(elapsed),round(sorted(elapsed)[int(len(elapsed)*.95)]*1000,2)
 
     with ThreadPoolExecutor(2) as pool:
-        writes=pool.submit(run,"docker","compose","exec","-T","backend","python","-",input=MIXED,text=True)
+        writes=pool.submit(run,"docker","compose","exec","-T","backend","python","-",
+                           input=f"duration={duration}\n"+MIXED,text=True)
         reads=pool.submit(investigate)
         stage(clients[:20], mix, 25, 1)
-        stage(clients, mix, 40, 2)
+        stage(clients, mix, duration-20, 2)
         writes.result()
         print("Workbench count and p95 ms",reads.result())
     # Only exercise the throwaway project created below.
@@ -319,6 +320,9 @@ def stage(clients, paths, seconds, delay):
 
 
 def main():
+    duration = int(os.environ.get("EMBER_MIXED_SECONDS", "60"))
+    if not 60 <= duration <= 3600:
+        raise ValueError("Choose 60–3600 seconds for the isolated mixed workload")
     if not __debug__:
         raise RuntimeError("Load validation requires assertions")
     assert (
@@ -363,7 +367,7 @@ def main():
         try:
             run(*deploy, "up")
             run(*deploy, "diagnose")
-            exercise(root, run)
+            exercise(root, run, duration)
             run(*deploy, "diagnose")
         finally:
             run("docker", "compose", "down", "--volumes", "--rmi", "local")

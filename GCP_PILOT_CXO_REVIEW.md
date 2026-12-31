@@ -1,5 +1,31 @@
 # Emberwatch | Board decision and enterprise product review
 
+## CXO acceptance update for acf3edf
+
+**Approve a read-only evaluation. Keep live dispatch disabled.** This is a role-based assessment of implementation evidence. Customer or executive signatures are outstanding. See the [executive guide](Emberwatch-Executive-Brief.pdf), [release tests](https://github.com/dhruvpatel848/special-octo-winner/actions/runs/52914194133), [upgrade notes](UPGRADE.md) and [host monitoring guide](HOST_HEALTH.md).
+
+| Owner and priority | Engineering evidence | Required external decision or proof |
+| --- | --- | --- |
+| CISO and privacy, P0 | The gateway checks provider, endpoint, model and primary or fallback role against recorded terms before testing and routing. A changed destination needs fresh confirmation. Unreviewed legacy configurations stay offline. The encrypted profile carries the assertion and the settings audit records its digest. | A responsible owner must confirm contract, region and retention for every destination. Review is self-attested. Confirm real account removal, federated group revocation and secret handling before production data. |
+| Cloud architect and audit, P0 | The pinned archive now reads up to four historic objects as well as its head per reconciliation. Progress persists. An older missing receipt blocked repeated checks until repaired in an intercepted API test. Independent monitoring, rollback, stop, recovery and refusal paths remain under contract tests. | An authorized disposable project, VM, dedicated rule, separate identities, retention lock, fresh private service checks, change window and recovery owner are still required. Witness real conflicts, interrupted replies, stop races and fallback against Google audit logs. Rotating comparisons take time. They are not proof of independent custody. |
+| SOC lead, P1 | Administrators see interrupted and stale syncs, failure history and linked, ambiguous, unmatched, missing and removed asset references. The browser opened an unresolved alert in Detections. | Sample links against the authoritative inventory, including closed alerts. Name an owner for stale feeds, false positives, unresolved mappings and monitoring failures. |
+| CTO and COO, P1 | The host probe checks capacity, service status, backup age and optionally the update service. Docker exercises covered outage and missing backups. An isolated 512 MiB generated payload took 25.77 seconds to back up and 5.08 seconds to restore with matching checksum. A second writer was blocked. | Configure external paging and a missing-heartbeat alarm. Prove systemd after logout and restore production-scale data on a replacement host with controlled keys. Agree outage and data loss limits. The single writer has no automatic failover. |
+| CEO and product, P2 | Pilot comparison records final, audited matches to real asset-fix decisions, rejects duplicates and reports completeness and timing medians by comparison group. The browser completed this after separate operator and approver sessions. | Obtain consent for matched trials. Track unmatched cases, errors, onboarding hours, support cost and buyer feedback. No paid demand, renewal or competitive advantage has been demonstrated. |
+
+### Validation and reproducibility
+
+The application revision passed 314 backend tests, 10 deployment tests and four host-monitor tests. Browser exercises used local provider endpoints, disposable accounts and controlled update feeds. No customer records were packaged. The ZIP has 185 files with SHA-256 `27a16caa9b9973ff2ab67f6a48ac3d16a38a80b9fb674f51c01b08fcbdf30274`.
+
+The first local HTTPS exercise completed 1,629 paced reads across 4, 20 and 50 sessions, all HTTP 200. Overall p95 by stage was 62, 148 and 442 ms. Concurrent work included 136 Workbench reads, 23,200 telemetry inserts and 23,200 inventory updates. Single-host writer recovery took 6.62 seconds. These are short local measurements, not an SLA.
+
+A separate 150-second mixed run returned 3,846 of 3,846 successful reads. Stage p95 was 55, 180 and 169 ms. There were 349 additional Workbench reads, 58,900 telemetry inserts and 58,500 inventory updates. The second writer was rejected and restart took 6.62 seconds. Both temporary deployments were removed. Neither run establishes long-term stability or enterprise capacity.
+
+From a clean checkout with backend dependencies use `python scripts/package_release.py` followed by `EMBER_MIXED_SECONDS=150 python scripts/load_release.py` on an isolated Docker host. This uses port 18443, generated credentials and an ephemeral project. The mixed window accepts 60 to 3,600 seconds. Run `EMBER_RESTORE_MIB=512 python scripts/test_deployment.py` for a generated recovery payload (128 to 8,192 MiB). Allow space for the source, encrypted backup and restored copy. Production-size tests require a representative database and customer targets.
+
+### Partner decision record
+
+Before a trial, agree on one comparable cohort, selection rules, a single control workflow per category and a common definition of complete evidence. Report absolute counts, elapsed time, labor time and exceptions separately. Fail on any unauthorized action. Review all unmatched and rejected cases. Ask the buyer which workflow they would replace and the budget they would approve. Track setup and support hours and compute monthly contribution after hosting, model and service costs. Record a named renewal owner, decision date, success conditions and written pilot outcome. Keep the comparison internal until both parties approve disclosure.
+
 ## Settings update management | 30 December 2026
 
 **Evaluation only, with live dispatch disabled.** The [operator instructions](UPGRADE.md#settings--updates) cover the one-time host service and UI. Local unrestricted administrators can request a published release, schedule a daily UTC window and revert to a recorded predecessor. The privileged part runs on the deployment host. The application has no Docker socket. Retain independent backups, pin deployment permissions and restrict access to the host manager.

@@ -211,7 +211,9 @@ class DeploymentTests(unittest.TestCase):
             key=Fernet.generate_key()
             digest=hashlib.sha256()
             with (root/"records").open("wb") as out:
-                for _ in range(128):
+                size = int(os.environ.get("EMBER_RESTORE_MIB", "128"))
+                self.assertTrue(128 <= size <= 8192, "Choose 128–8192 MiB of synthetic data")
+                for _ in range(size):
                     block=os.urandom(1024**2)
                     digest.update(block)
                     out.write(block)
@@ -222,7 +224,7 @@ class DeploymentTests(unittest.TestCase):
                 stream.seek(0)
                 start=time.monotonic()
                 storage.restore(target,stream,key)
-                print("128 MiB cold backup %.2fs restore %.2fs"%(elapsed,time.monotonic()-start))
+                print("%d MiB cold backup %.2fs restore %.2fs"%(size,elapsed,time.monotonic()-start))
                 with (target/"records").open("rb") as content:
                     actual=hashlib.sha256()
                     for block in iter(lambda:content.read(1024**2),b""):
