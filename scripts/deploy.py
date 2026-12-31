@@ -92,9 +92,17 @@ def wait_ready(service, seconds):
         time.sleep(min(3, seconds - elapsed))
 
 
-def start_stack(seconds):
+def start_stack(seconds, direct_tls=False):
     # Build time must not consume either service's readiness budget.
     compose("build", *SERVICES)
+    if direct_tls:
+        try:
+            compose("run","--rm","--no-deps","-T","--entrypoint","sh","frontend","-ec",
+                    "test -r /run/ember-tls/fullchain.pem && test -r /run/ember-tls/privkey.pem",
+                    capture_output=True, timeout=45)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError("TLS preflight failed. Check nginx directory traversal and certificate "
+                               "read access as described in DEPLOYMENT.md.") from exc
     for service in SERVICES:
         compose("up", "--detach", "--no-build", "--no-deps", service)
         wait_ready(service, seconds)
@@ -144,6 +152,7 @@ def check_installation(parser):
             parser.error("Use HTTPS for remote access.")
         if (port or 80) != int(services["frontend"]["ports"][0]["published"]):
             parser.error("Match the local HTTP port in AEGIS_ORIGIN to AEGIS_PORT.")
+    return tls == "on"
 
 
 def main():
@@ -164,12 +173,12 @@ def main():
     if not ENV.exists():
         parser.error("Run python scripts/deploy.py init first, or recover the original .env")
     if args.operation in ("check", "up"):
-        check_installation(parser)
+        direct_tls = check_installation(parser)
     else:
         compose("config", "--quiet")
     if args.operation == "up":
         try:
-            start_stack(args.wait_seconds)
+            start_stack(args.wait_seconds, direct_tls)
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             print(json.dumps(diagnostics(), indent=2))
             parser.error(f"{exc} Run python scripts/deploy.py diagnose for service status.")

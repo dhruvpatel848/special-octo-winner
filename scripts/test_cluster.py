@@ -22,6 +22,8 @@ class ClusterTests(unittest.TestCase):
             self.assertIn("readinessProbe",app)
             self.assertIn("livenessProbe",app)
             if kind=="StatefulSet":
+                for probe in ("readinessProbe","startupProbe","livenessProbe"):
+                    self.assertEqual(app[probe]["httpGet"]["httpHeaders"],[{"name":"Host","value":"backend"}])
                 flags={v["name"]:v.get("value") for v in app["env"]}
                 self.assertEqual(flags["EMBER_GCP_DISPATCH"],"off")
                 self.assertEqual(flags["ENABLE_LEGACY_HOST_WRITES"],"0")

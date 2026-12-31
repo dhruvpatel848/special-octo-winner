@@ -33,6 +33,14 @@ class DeploymentTests(unittest.TestCase):
             mock.call("up", "--detach", "--no-build", "--no-deps", "backend"),
             mock.call("up", "--detach", "--no-build", "--no-deps", "frontend")])
 
+    def test_unreadable_tls_stops_before_backend_start(self):
+        with mock.patch.object(deploy,"compose",side_effect=[None,subprocess.CalledProcessError(1,"probe")]) as calls:
+            with self.assertRaisesRegex(RuntimeError,"TLS preflight"):
+                deploy.start_stack(20,direct_tls=True)
+        self.assertEqual(calls.call_count,2)
+        self.assertIn("frontend",calls.call_args.args)
+        self.assertIn("privkey.pem",calls.call_args.args[-1])
+
     def test_startup_blocks_frontend_on_failure(self):
         for state in [{"status":"exited"}, {"status":"running", "health":"none"},
                       {"status":"unavailable"}, {"status":"running", "health":"unhealthy"}]:

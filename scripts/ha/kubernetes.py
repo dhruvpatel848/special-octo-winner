@@ -86,9 +86,13 @@ def resources(namespace, domain, storage, size, api, web, cidrs):
         if writer:
             env.extend(dict(name=k,valueFrom=dict(secretKeyRef=dict(name="ember-bootstrap",key=k)))
                        for k in ("AEGIS_INTEGRATION_KEY","AEGIS_ADMIN_TOKEN","EMBER_ADMIN_EMAIL"))
-        check = dict(httpGet=dict(path="/readyz",port=8000)) if writer else dict(
+        # Kubelet connects to the pod IP. Send the same trusted host as the reverse proxy.
+        def probe(path):
+            return dict(httpGet=dict(path=path,port=8000,httpHeaders=[dict(name="Host",value="backend")]))
+
+        check = probe("/readyz") if writer else dict(
             exec=dict(command=["wget","-q","-O","/dev/null","http://127.0.0.1:8081/readyz"]))
-        alive = dict(httpGet=dict(path="/healthz",port=8000)) if writer else dict(tcpSocket=dict(port=8080))
+        alive = probe("/healthz") if writer else dict(tcpSocket=dict(port=8080))
         container = dict(name=tier,image=api if writer else web,env=env,volumeMounts=mounts,
             securityContext=dict(readOnlyRootFilesystem=True,allowPrivilegeEscalation=False,capabilities=dict(drop=["ALL"])),
             resources=dict(requests={"cpu":"500m","memory":"1Gi"} if writer else {"cpu":"100m","memory":"64Mi"},
