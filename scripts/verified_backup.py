@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import stat
+from contextlib import contextmanager
 import subprocess
 import sys
 import time
@@ -57,7 +59,51 @@ def pair(project,volume):
     return {"backend":image}
 
 
-def snapshot(folder, keep, progress, ha=False):
+@contextmanager
+def replica_directory(folder, target):
+    """Pin the destination filesystem before interrupting service."""
+    if target is None:
+        yield None
+        return
+    u.require(sys.platform == "linux" and target.is_absolute() and target.resolve(strict=True) == target
+              and not target.is_relative_to(u.ROOT), "Use an independent Linux directory")
+    fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        u.require(info.st_dev not in (folder.stat().st_dev, u.ROOT.stat().st_dev)
+                  and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
+                  "Expected separate owner-only storage")
+        os.fsync(fd)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def replicate(archive, fd):
+    name = archive.name
+    partial = "." + name + "." + secrets.token_hex(12)
+    digest = hashlib.sha256()
+    writer = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(writer, "wb") as out, archive.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024**2), b""):
+                digest.update(chunk)
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        check = hashlib.sha256()
+        with os.fdopen(os.open(partial, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd), "rb") as copy:
+            for chunk in iter(lambda: copy.read(1024**2), b""):
+                check.update(chunk)
+        u.require(check.digest() == digest.digest(), "Backup copy mismatch")
+        os.link(partial, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+    finally:
+        os.unlink(partial, dir_fd=fd)
+        os.fsync(fd)
+    return digest.hexdigest()
+
+
+def snapshot(folder, keep, progress, ha=False, replica=None):
     cfg = u.config()
     project = cfg["name"]
     volume = cfg["volumes"]["observation-data"]["name"]
@@ -117,6 +163,10 @@ def snapshot(folder, keep, progress, ha=False):
                 os.fsync(fd)
             finally:
                 os.close(fd)
+        if replica is not None:
+            progress["stage"] = "replication"
+            progress["replica_sha256"] = replicate(archive, replica)
+            progress["archive"] = archive.name
         progress["stage"] = "retention"
         rotate(folder, prefix, archive, keep)
     finally:
@@ -127,6 +177,7 @@ def snapshot(folder, keep, progress, ha=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backup-dir", type=Path, required=True)
+    parser.add_argument("--replica-dir", type=Path, help="Separate mounted Linux storage, mode 0700")
     parser.add_argument("--keep", type=int, default=14)
     parser.add_argument("--ha", action="store_true",help="Use the Linux HA overlay")
     parser.add_argument("--allow-downtime", action="store_true", required=True)
@@ -149,7 +200,8 @@ def main():
                 import msvcrt
                 msvcrt.locking(lease.fileno(), msvcrt.LK_NBLCK, 1)
             u.require(not u.PENDING.exists() and not u.GATE.exists(), "Maintenance pending")
-            snapshot(folder, args.keep, progress,args.ha)
+            with replica_directory(folder, args.replica_dir) as fd:
+                snapshot(folder, args.keep, progress, args.ha, fd)
     except Exception:
         print(json.dumps({"status":"failed", **progress}))
         return 1

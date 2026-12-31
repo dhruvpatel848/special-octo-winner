@@ -381,6 +381,12 @@ def main():
         deploy = [sys.executable, "scripts/deploy.py"]
         run(*deploy, "init")
         certificates(root)
+        if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and sys.platform=="linux":
+            tls = root / "tls"
+            run("sudo","chgrp","101",str(tls),str(tls/"privkey.pem"),str(tls/"fullchain.pem"))
+            tls.chmod(0o750)
+            for pem in tls.glob("*.pem"):
+                pem.chmod(0o640)
         path = root / ".env"
         values = dict(
             AEGIS_PORT="18443",

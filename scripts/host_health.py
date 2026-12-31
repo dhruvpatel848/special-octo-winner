@@ -183,9 +183,27 @@ def notify(config_path, report):
         return "sent"
 
 
+def replica_status(args):
+    from verified_backup import replica_directory
+    with replica_directory(args.backup_dir, args.replica_dir) as fd:
+        latest = max(args.backup_dir.glob("*.aegis"), key=lambda path: path.lstat().st_mtime_ns,
+                     default=None)
+        if latest is None or not stat.S_ISREG(latest.lstat().st_mode):
+            return {"status": "missing_source"}
+        try:
+            remote = os.stat(latest.name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return {"status": "missing_copy"}
+        if not stat.S_ISREG(remote.st_mode) or remote.st_size != latest.lstat().st_size:
+            return {"status": "mismatch"}
+        volume = os.fstatvfs(fd)
+        return capacity(volume.f_blocks * volume.f_frsize, volume.f_bavail * volume.f_frsize, args)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backup-dir", type=Path, required=True)
+    parser.add_argument("--replica-dir", type=Path, help="Check secondary storage and most recent copy")
     parser.add_argument("--max-backup-hours", type=int, default=24)
     parser.add_argument("--min-free-mib", type=int, default=2048)
     parser.add_argument("--min-free-percent", type=int, default=10)
@@ -207,6 +225,8 @@ def main(argv=None):
         "backup": checked(backup_age, args),
         "update_manager": checked(manager, args),
     }
+    if args.replica_dir:
+        extra["replica"] = checked(replica_status, args)
     alerts.extend(name for name, result in extra.items() if result["status"] not in {"ok", "not_configured"})
     report = {"status": "alert" if alerts else "ok", "alerts": alerts, "checks": {**checks, **extra}}
     if args.webhook_config:

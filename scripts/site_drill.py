@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -65,8 +66,11 @@ def exercise(folder, key, marker, source):
         compose = ["docker","compose","-f","docker-compose.yml"]
         job(*deploy,"init")
         path = root/".env"
-        settings = dict(EMBER_ADMIN_EMAIL="drill@example.org",AEGIS_PORT="19386",
-                        AEGIS_ORIGIN="http://127.0.0.1:19386")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1",0))
+            port = str(probe.getsockname()[1])
+        settings = dict(EMBER_ADMIN_EMAIL="drill@example.org",AEGIS_PORT=port,
+                        AEGIS_ORIGIN="http://127.0.0.1:"+port)
         wrapped = folder/"keys.bin"
         archive = folder/"snapshot.aegis"
         if not source:
