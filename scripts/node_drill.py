@@ -117,6 +117,18 @@ def drill(root):
                   "http://127.0.0.1:8081/readyz")
                 print("Replacement ready, marker intact, gateway healthy and dispatch off in seconds",
                       round(time.monotonic()-start,2))
+                replacement = writers[0]["metadata"]["uid"]
+                run("docker","start",info["Id"])
+                k("wait","--for=condition=Ready","node/"+lost,"--timeout=150s")
+                k("taint","node",lost,"node.kubernetes.io/out-of-service:NoExecute-")
+                k("rollout","status","deployment/ember-web","--timeout=180s")
+                pods = json.loads(k("get","pods","-o","json"))["items"]
+                assert [p["metadata"]["uid"] for p in pods if ready(p)
+                        and p["metadata"]["labels"]["app.kubernetes.io/component"]=="api"] == [replacement]
+                assert {p["spec"]["nodeName"] for p in pods if ready(p)
+                        and p["metadata"]["labels"]["app.kubernetes.io/component"]=="web"} == workers
+                check(False)
+                print("Original worker rejoined, two gateways, same replacement writer, marker intact")
                 return
             time.sleep(2)
         raise RuntimeError("No healthy replacement")

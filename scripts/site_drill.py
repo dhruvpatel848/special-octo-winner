@@ -40,7 +40,8 @@ with session_scope() as db:
         alert=db.get(Alert,marker)
         assert db.get(Asset,alert.asset_id).hostname==marker
         assert db.get(Asset,marker+'-late') is None
-        assert db.query(TelemetryEvent).filter_by(asset_id=marker).count()==100000
+        count = db.query(TelemetryEvent).filter_by(asset_id=marker).count()
+        assert count==100000, ("Recovered event count",count)
         assert box.decrypt(alert.evidence['proof'])==marker.encode()
 with storage().transaction() as db:
     if source:

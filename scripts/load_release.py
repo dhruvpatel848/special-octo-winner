@@ -126,6 +126,11 @@ with ThreadPoolExecutor(3) as pool:
         n,lag,wait=job.result()
         print(name,n*100,'rows p95 commit ms',round(lag*1000,2),'max lock wait ms',round(wait*1000,2))
     print('5000-event chain max ms',round(task.result()*1000,2))
+with session_scope() as db:
+    expected=tasks[0].result()[0]*100
+    retained=db.query(TelemetryEvent).filter_by(source='edr',event_type='heartbeat').count()
+    print('Ingested and retained',expected,retained)
+    assert retained==expected
 """
 
 

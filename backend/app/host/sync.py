@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import psutil
+from sqlalchemy import or_
 
 from ..config import settings
 from ..db import (
@@ -518,12 +519,21 @@ def telemetry(source: str, event_type: str, payload: dict[str, Any], *, asset_id
 
 
 def trim_telemetry(keep: int = 6000) -> None:
+    if keep < 1:
+        raise ValueError("Host retention must be positive")
+    # Only the collector owns this rolling window. Preserve cloud evidence and
+    # externally ingested records, even when a source name overlaps.
+    local = or_(
+        TelemetryEvent.source.in_(("process","socket_inventory","autoruns","fim","web_access",
+                                   "availability","windows_eventlog")) & (TelemetryEvent.parser == TelemetryEvent.source),
+        TelemetryEvent.source.in_(("netconn","socket_inventory")) & (TelemetryEvent.parser == "psutil"),
+        (TelemetryEvent.source == "autoruns") & (TelemetryEvent.parser == "winreg"),
+    )
     with session_scope() as s:
-        n = s.query(TelemetryEvent).count()
-        if n > keep:
-            cutoff = s.query(TelemetryEvent.id).order_by(TelemetryEvent.id.desc()).offset(keep).limit(1).scalar()
-            if cutoff:
-                s.query(TelemetryEvent).filter(TelemetryEvent.id <= cutoff).delete()
+        rows = s.query(TelemetryEvent).filter(local, TelemetryEvent.injected_by.is_(None))
+        cutoff = rows.with_entities(TelemetryEvent.id).order_by(TelemetryEvent.id.desc()).offset(keep).limit(1).scalar()
+        if cutoff is not None:
+            rows.filter(TelemetryEvent.id <= cutoff).delete(synchronize_session=False)
 
 
 def backfill_telemetry(p: dict[str, Any], topo: dict[str, Any]) -> None:
