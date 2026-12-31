@@ -1,0 +1,34 @@
+name: Linux disposable recovery source
+run-name: Site ${{ inputs.marker }}
+on:
+  workflow_dispatch:
+    inputs:
+      recipient:
+        required: true
+        type: string
+      marker:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: pip install -r backend/requirements.txt
+      - run: python scripts/package_release.py
+      - run: python -u scripts/site_drill.py source
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sealed-drill
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            sealed-drill/snapshot.aegis
+            sealed-drill/keys.bin
