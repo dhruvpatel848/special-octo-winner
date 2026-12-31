@@ -398,7 +398,8 @@ def telemetry(source: str | None = None, parsed: bool | None = None, q: str | No
         if q:
             query = query.filter((TelemetryEvent.event_type.contains(q)) | (TelemetryEvent.asset_id.contains(q)) | (TelemetryEvent.raw.contains(q)))
         total = query.count()
-        items = [t.to_dict() for t in query.order_by(TelemetryEvent.ts.desc()).offset(offset).limit(limit).all()]
+        items = [t.to_dict() for t in query.order_by(TelemetryEvent.ts.desc(), TelemetryEvent.id.desc())
+                 .offset(offset).limit(limit).all()]
     return {"total": total, "items": items}
 
 

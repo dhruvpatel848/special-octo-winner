@@ -24,6 +24,8 @@ def migrate():
         if version > 1:
             raise RuntimeError("Database is newer than this server")
         db.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_asset_time ON telemetry(asset_id,ts DESC,id DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_time ON telemetry(ts DESC,id DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_source_time ON telemetry(source,ts DESC,id DESC)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_related_alerts ON alerts(asset_id,source,rule,ts)")
         if version == 0:
             db.execute("CREATE INDEX IF NOT EXISTS idx_alert_time ON alerts(ts)")

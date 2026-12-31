@@ -177,6 +177,11 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM oidc_grants").fetchone(), (0,))
                 self.assertEqual(db.execute("SELECT token_hash,revision FROM scim_directory").fetchone(), (None,5))
                 self.assertIn("idx_alert_time", [r[1] for r in db.execute("PRAGMA index_list(alerts)")])
+                for condition,index in [("", "idx_telemetry_time"),("WHERE source='edr'", "idx_telemetry_source_time")]:
+                    plan = db.execute(f"EXPLAIN QUERY PLAN SELECT * FROM telemetry {condition} "
+                                      "ORDER BY ts DESC,id DESC LIMIT 50").fetchall()
+                    self.assertIn(index,str(plan))
+                    self.assertNotIn("TEMP B-TREE",str(plan))
             finally:
                 db.close()
 
