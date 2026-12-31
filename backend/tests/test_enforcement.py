@@ -528,3 +528,23 @@ def test_template_history_disagreement_blocks_new_requests(client, setup, monkey
         db.execute("DROP TRIGGER prevent_review_templates_UPDATE")
         db.execute("UPDATE review_templates SET steps='[]'")
     call("ops","/step",dict(scope="scope-1",action="request",template_id=template["id"],policy_version=1),409)
+
+def test_older_archive_loss_blocks_until_repaired(client,setup):
+    actors, _, f = setup
+    _, _, call = exercise(client,setup,dual=False)
+    call("admin","/archive/check",{})
+    first = console.gcp_archive.object_name(1)
+    assert len(f.archive.objects)>1
+    old = f.archive.objects.pop(first)
+    for _ in range(10):
+        response = client.post(BASE+"/archive/check",headers=actors["admin"],json={})
+        if response.status_code==503:
+            break
+    assert response.status_code==503
+    call("admin","/archive/check",{},503)
+    assert first not in f.archive.objects
+    assert client.get(BASE,headers=actors["admin"]).json()["archive"]["failed"]
+    f.archive.objects[first] = old
+    call("admin","/archive/check",{})
+    assert not client.get(BASE,headers=actors["admin"]).json()["archive"]["failed"]
+    assert not f.compute.requests

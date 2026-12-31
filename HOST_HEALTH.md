@@ -1,0 +1,57 @@
+# Host monitoring and recovery
+
+Run from the trusted installation as the same Linux account that deploys the stack, with the same Compose project and Docker context. Use Python 3.10 or later and Docker Compose v2. At installation set `EMBER_ADMIN_EMAIL` to a valid, routable mailbox controlled by your administrator. A reserved domain such as `.invalid` can prevent backend startup even when Compose configuration passes. The checker makes no cloud requests, changes no settings and starts no services. Keep Docker access on the host. Never grant the web application a Docker socket.
+
+    python3 scripts/host_health.py --backup-dir /secure/ember-backups --require-manager
+
+Expect one JSON object on standard output. Route its fixed check names and numeric readings to your monitoring system. Exit 0 means the applicable probes passed. Exit 1 means one or more probes failed. Treat a timeout, another exit code, invalid output or a missing heartbeat as a monitoring failure. No secrets, raw command errors, log excerpts, backup names or probe bodies are needed.
+
+## Configure the probes
+
+* **Backup age.** Provide a dedicated, access-controlled directory for this installation's completed version 2 cold backups. Place only its regular `.aegis` files there. Follow the [cold backup procedure](DEPLOYMENT.md#cold-backup-and-recovery-drill) during a maintenance window. Write to a unique `.partial` name and rename on the same filesystem after the backup succeeds. Preserve original modification times when replicating. The newest file must have recognizable framing, a nonfuture timestamp and an age within `--max-backup-hours` (default 24). This is a freshness check. Only an isolated restore can authenticate the archive and demonstrate recovery. Retain independent off-host copies and separately protected keys.
+* **Space.** `--min-free-mib 2048 --min-free-percent 10` are the defaults. Both minimums must hold on the installation, backup destination and backend data filesystem. Set a higher floor to cover the largest planned backup, restore, new images and normal growth. Monitor Docker image storage separately if it lives elsewhere.
+* **Availability.** The backend and frontend each require one running, healthy Compose container. The backend also reports free bytes on its data mount via a fixed Python query. Add an independent external HTTPS check for DNS, certificate validity and user reachability. Check source freshness and credentials in Settings separately.
+* **Update manager.** Use `--require-manager` wherever Settings manages upgrades. Otherwise the check activates after the host manager directory exists. It verifies the matching systemd unit is enabled, active and running, and its Unix socket exists. It does not exercise a privileged action or prove the socket responds. Confirm Settings shows a connected host, especially after logout and reboot.
+
+## Run every five minutes
+
+For a non-root deployment, install the following units in the deployment account's `~/.config/systemd/user/`. Replace both absolute paths and provide the project's `COMPOSE_PROJECT_NAME` in the service environment if deployment used an override. Check that the account can access Docker from this context. Omit `--require-manager` if the manager is optional.
+
+`emberwatch-health.service`
+
+    [Unit]
+    Description=Check Emberwatch availability and recovery prerequisites
+    [Service]
+    Type=oneshot
+    WorkingDirectory=/opt/emberwatch
+    ExecStart=/usr/bin/python3 scripts/host_health.py --backup-dir /secure/ember-backups --require-manager
+    TimeoutStartSec=90
+    UMask=0077
+
+`emberwatch-health.timer`
+
+    [Unit]
+    Description=Check Emberwatch every five minutes
+    [Timer]
+    OnStartupSec=1min
+    OnUnitActiveSec=5min
+    [Install]
+    WantedBy=timers.target
+
+Run these commands as the operator. For a root deployment use system units under `/etc/systemd/system/` and omit `--user`.
+
+    systemctl --user daemon-reload
+    systemctl --user enable --now emberwatch-health.timer
+    systemctl --user start emberwatch-health.service
+    journalctl --user -u emberwatch-health.service -n 5
+
+Arrange continued user-manager availability after logout with your host administrator. Forward the service journal to an independent collector. Page the infrastructure owner on alert or two missed intervals outside declared maintenance. Test the alert route with a temporary high threshold. A local timer alone cannot notify anyone when the host is offline.
+
+## Response and recovery
+
+1. **Low disk or unavailable service.** Pause scheduled upgrades. Confirm the project and account, inspect `python3 scripts/deploy.py diagnose` and review host resource limits. Expand storage before migrations. Protect active volumes, retained images, rollback records and keys. Never prune them as an automatic response.
+2. **Backup warning.** Escalate to the backup owner. Check the mount, clock, retention and last successful job. Keep the last known good copy. Take a new cold backup with exclusive access and prove it restores on a separate host.
+3. **Manager warning.** Check system versus user scope, logout persistence, unit status and the last maintenance record. Resolve interrupted updates using [the upgrade guide](UPGRADE.md). Do not manually clear a gate or launch competing writers.
+4. **Recovery exercise.** Record the most recent committed record restored, elapsed downtime, lost changes and recovery steps at representative data size. Verify sign-in, separation of roles, decrypted integrations, counts, evidence history and disabled dispatch before cutover. Require sign-off against the organization's recovery time and data loss limits.
+
+This release uses a single host and single writable data volume. There is no automatic failover. For disaster recovery, fence the old writer, restore to an isolated replacement, validate and switch traffic once. Do not run active replicas against shared storage or independent restored copies. Requirements for continuous availability or cross-site consistency need separate architecture and failover validation.

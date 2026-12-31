@@ -277,10 +277,13 @@ function Archive({state,reload}:{state:any,reload:()=>void}){
   return <section className="rounded-xl border border-ink-700 p-4 space-y-3">
     <h3 className="font-semibold">Independent evidence</h3>
     {state?<div className={grid}>
-      <div><b>{state.failed?'Archive check failed':state.pending?'Archive syncing':'Archive verified'}</b>
+      <div><b>{state.failed?'Archive check failed':state.pending?'Archive syncing':'Checkpoint verified'}</b>
         <p className={muted}>{state.bucket} · {state.days} days minimum</p></div>
       <div>Journal through #{state.synced} · {state.pending} pending<p className={muted}>{state.checked?new Date(state.checked*1000).toLocaleString():'Awaiting readback'}</p></div>
       <div className={muted}>Policy · {state.policy_project}<br/>Health · {state.health_project}</div>
+      {state.scan&&<div className={muted}>Historical readback · {state.scan.completed
+        ?'through #'+state.scan.through+' on '+new Date(state.scan.completed*1000).toLocaleString()
+        :'first pass pending'}{state.scan.target>0&&<p>Current pass · {state.scan.cursor} of {state.scan.target}</p>}</div>}
     </div>:<>
       <p className={muted}>Use a dedicated private Cloud Storage bucket with retention already locked. The attached workload identity needs bucket read and object create/read. Pinning is permanent for this workspace and copies the full journal. Keep each publisher in its own project.</p>
       <div className={grid}>

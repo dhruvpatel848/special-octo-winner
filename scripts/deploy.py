@@ -107,7 +107,8 @@ def check_installation(parser):
     services = json.loads(compose("--profile", "maintenance", "config", "--format", "json",
                                   stdout=subprocess.PIPE).stdout)["services"]
     env = services["backend"]["environment"]
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", env["EMBER_ADMIN_EMAIL"]):
+    if (not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", env["EMBER_ADMIN_EMAIL"])
+            or env["EMBER_ADMIN_EMAIL"].lower().endswith((".invalid", ".localhost", ".test", ".example"))):
         parser.error("Set EMBER_ADMIN_EMAIL to the administrator's email address.")
     if not re.fullmatch(r"[a-zA-Z0-9_-]{32,256}", env.get("AEGIS_ADMIN_TOKEN") or ""):
         parser.error("AEGIS_ADMIN_TOKEN must contain 32 to 256 URL-safe characters.")

@@ -3,7 +3,11 @@ import json
 from dataclasses import dataclass
 from statistics import median
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
+from typing import Literal
+from .db import Approval, AuditEvent, PilotBaseline, session_scope
 
 from . import enforcement
 
@@ -109,3 +113,54 @@ def _report(db):
 def outcomes():
     with enforcement.storage().transaction(write=False) as db:
         return _report(db)
+
+
+class Baseline(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    review_id: str = Field(pattern=r"^FIX-[0-9a-f]{20}$")
+    seconds: int = Field(ge=1, le=2592000)
+    source: Literal["existing", "falcon", "cortex", "manual"]
+    complete_before: bool
+    complete_after: bool
+
+
+def _decisions(db):
+    return db.query(Approval).filter(
+        Approval.kind == "asset_fix", Approval.status.in_(["approved", "rejected"]),
+        Approval.decided_at >= Approval.created_at)
+
+
+@router.post("/pilot")
+def compare(body: Baseline, request: Request):
+    user = enforcement.admin(request)
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        if not _decisions(db).filter(Approval.id == body.review_id).first():
+            raise HTTPException(404, "A completed asset review is required.")
+        if db.get(PilotBaseline, body.review_id):
+            raise HTTPException(409, "This decision already has a comparison.")
+        db.add(PilotBaseline(**body.model_dump()))
+        db.add(AuditEvent(kind="pilot", agent=user.principal, message="Recorded matched review",
+                          data=body.model_dump()))
+    return {"saved": True}
+
+
+@router.get("/pilot")
+def pilot():
+    with session_scope() as db:
+        q = _decisions(db).outerjoin(PilotBaseline, Approval.id == PilotBaseline.review_id)
+        pending = q.filter(PilotBaseline.review_id.is_(None))
+        choices = [dict(id=r.id, title=r.title, status=r.status, decided=r.decided_at.isoformat()+"Z")
+                   for r in pending.order_by(Approval.decided_at.desc()).limit(100)]
+        samples = {}
+        for review, prior in q.add_entity(PilotBaseline).filter(PilotBaseline.review_id.isnot(None)):
+            seconds = (review.decided_at - review.created_at).total_seconds()
+            samples.setdefault(prior.source, []).append((prior.seconds, seconds,
+                                                         prior.complete_before, prior.complete_after))
+        groups = []
+        for source, pairs in sorted(samples.items()):
+            before, after, old, new = zip(*pairs)
+            groups.append(dict(source=source, count=len(pairs), baseline=median(before),
+                               measured=median(after), complete_before=sum(old), complete_after=sum(new),
+                               change_pct=round((median(before)-median(after))*100/median(before),1)))
+        return dict(choices=choices, unmatched=pending.count(), groups=groups)

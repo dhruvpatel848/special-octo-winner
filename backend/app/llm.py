@@ -6,17 +6,14 @@ import json
 import time
 from typing import Any, Callable, TypeVar
 
-import httpx
 from pydantic import BaseModel
 
 from .config import settings
-from .db import get_setting
 from . import llm_integrations as vault
 from fastapi import HTTPException
 
 T = TypeVar("T", bound=BaseModel)
 _pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm")
-_status_cache: dict[str, Any] = {"ts": 0.0}
 
 
 def managed() -> bool:
@@ -28,31 +25,7 @@ def resolve_mode() -> str:
         active = vault.current()
     except HTTPException:
         return "offline"
-    if active:
-        return active.provider
-    mode = (get_setting("llm_mode") or settings.llm_mode or "auto").lower()
-    if mode == "offline":
-        return "offline"
-    if mode in ("auto", "claude") and settings.anthropic_api_key:
-        return "claude"
-    if mode == "claude":
-        return "offline"
-    if mode in ("auto", "ollama") and _ollama_available():
-        return "ollama"
-    return "offline"
-
-
-def _ollama_available() -> bool:
-    now = time.time()
-    if now - _status_cache.get("ts", 0) < 30:
-        return bool(_status_cache.get("ollama"))
-    try:
-        r = httpx.get(settings.ollama_url + "/api/tags", timeout=0.6, trust_env=False)
-        ok = r.status_code == 200 and any(m.get("name") in {settings.ollama_model, settings.ollama_model + ":latest"} for m in r.json().get("models", []))
-    except Exception:
-        ok = False
-    _status_cache.update(ts=now, ollama=ok)
-    return ok
+    return active.provider if active and active.ready() else "offline"
 
 
 def provider_status() -> dict[str, Any]:
@@ -60,6 +33,8 @@ def provider_status() -> dict[str, Any]:
         active = vault.current()
     except HTTPException:
         return {"active": "offline", "label": "Provider vault unavailable", "managed": True}
+    if active and not active.ready():
+        return {"active": "offline", "label": "Offline until destinations are reviewed", "managed": True}
     if active:
         return {"active": active.provider, "managed": True, "configured_mode": active.provider,
                 "claude_configured": active.provider == "claude",
@@ -67,17 +42,8 @@ def provider_status() -> dict[str, Any]:
                 "ollama_model": active.model if active.provider == "ollama" else None,
                 "fallback_count": len(active.fallbacks),
                 "label": f"{active.provider.title()} {active.model}".strip()}
-    mode = resolve_mode()
-    return {
-        "active": mode,
-        "configured_mode": get_setting("llm_mode") or settings.llm_mode,
-        "claude_configured": bool(settings.anthropic_api_key),
-        "claude_model": settings.anthropic_model,
-        "ollama_available": _ollama_available(),
-        "ollama_model": settings.ollama_model,
-        "label": {"claude": f"Claude ({settings.anthropic_model})", "ollama": f"Ollama ({settings.ollama_model})",
-                  "offline": "Deterministic offline reasoner"}[mode],
-    }
+    return {"active": "offline", "configured_mode": "offline", "managed": False,
+            "label": "Deterministic offline reasoner"}
 
 
 _AGENT_SYSTEM_PROMPTS: dict[str, str] = {
@@ -185,18 +151,18 @@ def _build_system_prompt(agent: str, context: dict[str, Any]) -> str:
 
 def _routes(managed_only: bool) -> tuple[list[vault.Route], int]:
     active = vault.current()
-    if active:
-        return (active.routes() if active.provider != "offline" else []), active.revision
-    if managed_only:
-        return [], 0
-    # Preserve existing non-managed installations. No environment provider is
-    # appended to an administrator's saved list, including an offline profile.
-    mode = resolve_mode()
-    if mode == "claude":
-        return [vault.Route(provider=mode, credential=settings.anthropic_api_key, model=settings.anthropic_model)], 0
-    if mode == "ollama":
-        return [vault.Route(provider=mode, model=settings.ollama_model)], 0
+    # Legacy environment keys and unreviewed vault entries cannot authorize data export.
+    if active and active.ready() and active.provider != "offline":
+        return active.routes(), active.revision
     return [], 0
+
+
+def _dispatch(revision, index, prompt, system, budget):
+    # A queued worker must not use a revoked provider or a stale fallback.
+    latest = vault.current()
+    if not latest or latest.revision != revision or not latest.ready() or latest.provider == "offline":
+        raise HTTPException(409, "Provider changed.")
+    return vault.complete(latest.routes()[index], prompt, system, budget)
 
 
 def _parse(text: str, schema):
@@ -224,12 +190,7 @@ def _run(prompt: str, system: str, *, schema=None, managed_only=False):
         # Reserve a share of the overall time budget for every enabled route.
         budget = remaining / (len(routes) - i)
         try:
-            if i:
-                latest = vault.current()
-                if not latest or latest.revision != revision:
-                    reason = "provider_changed"
-                    break
-            job = _pool.submit(vault.complete, route, prompt, system, budget)
+            job = _pool.submit(_dispatch, revision, i, prompt, system, budget)
             try:
                 answer = job.result(timeout=budget)
             except TimeoutError:
@@ -243,6 +204,9 @@ def _run(prompt: str, system: str, *, schema=None, managed_only=False):
                 meta.update(fallback_from=routes[0].provider, fallback_reason=reason, fallback_index=i)
             return output, meta
         except HTTPException as exc:
+            if exc.status_code == 409:
+                reason = "provider_changed"
+                break
             reason = "rate_limited" if exc.status_code == 429 else "provider_error"
         except (ValueError, TypeError):
             reason = "invalid_response"

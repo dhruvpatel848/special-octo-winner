@@ -81,6 +81,10 @@ class Bucket:
 
 
 def migrate(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS archive_scan(
+        id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL DEFAULT 0,
+        target INTEGER NOT NULL DEFAULT 0, completed REAL, through INTEGER DEFAULT 0)""")
+    db.execute("INSERT OR IGNORE INTO archive_scan(id) VALUES(1)")
     db.execute("""CREATE TABLE IF NOT EXISTS archive(
         id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL, owner TEXT NOT NULL,
         synced INTEGER DEFAULT 0, checked REAL, failed INTEGER DEFAULT 1)""")
@@ -95,7 +99,9 @@ def status(db):
     if not row:
         return None
     last = db.execute("SELECT COALESCE(MAX(seq),0) FROM journal").fetchone()[0]
+    scan = db.execute("SELECT * FROM archive_scan").fetchone()
     return {**json.loads(row["config"]), "owner":row["owner"], "synced":row["synced"],
+            "scan":dict(scan),
             "checked":row["checked"], "failed":bool(row["failed"]), "pending":last-row["synced"]}
 
 
@@ -108,7 +114,7 @@ def flush(store, verify, *, force=False):
                 if force:
                     raise Unavailable("No retention destination")
                 return
-            if not force and not info["pending"] and time.time() - (info["checked"] or 0) < 300:
+            if not force and not info["pending"] and not info["failed"] and time.time() - (info["checked"] or 0) < 300:
                 return
             config = Destination.model_validate_json(db.execute("SELECT config FROM archive").fetchone()[0])
         try:
@@ -116,10 +122,22 @@ def flush(store, verify, *, force=False):
             with store.transaction(write=False) as db:
                 verify(db)
                 cursor = info["synced"]
+                # Freeze each pass so ongoing writes cannot starve its completion.
+                scan = info["scan"]
+                target = scan["target"] or cursor
+                start = scan["cursor"]
+                history = db.execute("SELECT * FROM journal WHERE seq>? AND seq<=? ORDER BY seq LIMIT 4",
+                                     (start, target)).fetchall()
                 last = db.execute("SELECT * FROM journal WHERE seq=?", (cursor,)).fetchone()
                 batch = db.execute("SELECT * FROM journal WHERE seq>? ORDER BY seq LIMIT 100", (cursor,)).fetchall()
             if bucket.owner != info["owner"] or (cursor and (not last or bucket.read(cursor) != encode(last))):
                 raise Unavailable("Archive checkpoint missing or inconsistent")
+            for old in history:
+                if old["seq"] != start + 1 or bucket.read(old["seq"]) != encode(old):
+                    raise Unavailable("Historical archive readback failed")
+                start += 1
+            if start != min(scan["cursor"] + 4, target):
+                raise Unavailable("Missing local archive history")
             for row in batch:
                 if row["seq"] != cursor + 1:
                     raise Unavailable("Non-contiguous history")
@@ -130,6 +148,11 @@ def flush(store, verify, *, force=False):
             if bucket.read(cursor+1) is not None:
                 raise Unavailable("Remote history ahead of workspace")
             with store.transaction() as db:
+                if target and start == target:
+                    db.execute("UPDATE archive_scan SET cursor=0,target=0,completed=?,through=?",
+                               (time.time(),target))
+                else:
+                    db.execute("UPDATE archive_scan SET cursor=?,target=?", (start,target))
                 db.execute("UPDATE archive SET checked=?, failed=0", (time.time(),))
                 if force and status(db)["pending"]:
                     raise Unavailable("Journal still catching up")

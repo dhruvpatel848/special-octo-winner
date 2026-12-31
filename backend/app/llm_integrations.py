@@ -1,6 +1,7 @@
 """Admin-only encrypted model routes and bounded, read-only advisory inference."""
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -28,19 +29,43 @@ profiles = Table("llm_profile_v1", MetaData(), Column("id", Integer, primary_key
                  Column("revision", Integer, nullable=False), Column("payload", Text, nullable=False))
 
 
+class DestinationApproval(BaseModel):
+    """Administrator attestation for this destination and use, not provider telemetry."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    provider: str = Field(max_length=32)
+    endpoint: str = Field(max_length=512)
+    model: str = Field(max_length=128)
+    use: Literal["primary", "fallback"]
+    region: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 .,_-]{1,63}$")
+    retention_days: int = Field(ge=0, le=36500)
+
+
 class Route(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     provider: Literal["claude", "ollama", "gemini", "openai", "azure", "bedrock", "compatible", "offline"]
     model: str = Field(default="", max_length=128)
     endpoint: str = Field(default="", max_length=512)
     credential: SecretStr = Field(default=SecretStr(""), max_length=4096)
+    # Legacy encrypted profiles stay readable, but require review before any egress.
+    approval: DestinationApproval | None = None
 
     def identity(self):
         return self.provider, self.endpoint, self.model
 
     def public(self):
         return {"provider": self.provider, "model": self.model, "endpoint": self.endpoint,
+                "approval": self.approval.model_dump() if self.approval else None,
                 "has_key": bool(self.credential.get_secret_value())}
+
+    def approved(self, use: str) -> bool:
+        a = self.approval
+        if not a or a.use != use or self.identity() != (a.provider, a.endpoint, a.model):
+            return False
+        if self.provider == "bedrock" and a.region != self.endpoint.split(".")[1]:
+            return False
+        if self.provider == "ollama" and not self.endpoint:
+            return settings.ollama_url.rstrip("/") == "http://127.0.0.1:11434"
+        return True
 
 
 class Profile(Route):
@@ -49,6 +74,10 @@ class Profile(Route):
 
     def routes(self):
         return [self, *self.fallbacks]
+
+    def ready(self) -> bool:
+        return self.provider == "offline" or all(
+            route.approved("fallback" if i else "primary") for i, route in enumerate(self.routes()))
 
 
 def _admin(request: Request) -> None:
@@ -90,7 +119,8 @@ def current() -> Profile | None:
 def _public(item: Profile | None) -> dict:
     if not item:
         return dict(revision=0, provider=None, model="", endpoint="", has_key=False, fallbacks=[])
-    return {**item.public(), "revision": item.revision, "fallbacks": [r.public() for r in item.fallbacks]}
+    return {**item.public(), "revision": item.revision, "ready": item.ready(),
+            "fallbacks": [r.public() for r in item.fallbacks]}
 
 
 @router.get("")
@@ -131,7 +161,7 @@ def _validate(route: Route, old: Profile | None):
         return
     if not re.fullmatch(r"[!-~]{8,4096}", key):
         raise HTTPException(422, "Enter the API key for the selected provider and model.")
-    if key in route.model or key in route.endpoint:
+    if key in route.model or key in route.endpoint or (route.approval and key in route.approval.region):
         raise HTTPException(422, "Keep credentials out of endpoint and model fields.")
     if provider == "ollama" and not route.endpoint:
         raise HTTPException(422, "Select an explicit HTTPS Ollama server to send a credential.")
@@ -144,7 +174,7 @@ async def _candidate(request: Request) -> Profile:
         raise HTTPException(415, "Expected JSON.")
     data = bytearray()
     async for chunk in request.stream():
-        if len(data) + len(chunk) > 40960:
+        if len(data) + len(chunk) > 49152:
             raise HTTPException(413, "Configuration too large.")
         data.extend(chunk)
     try:
@@ -160,6 +190,9 @@ async def _candidate(request: Request) -> Profile:
         return Profile(provider="offline", revision=item.revision)
     for route in item.routes():
         _validate(route, old)
+    if not item.ready():
+        raise HTTPException(422, "Approve every destination for its current use. Match the Bedrock region "
+                                 "to its URL and specify HTTPS for a non-default Ollama server.")
     if len({r.identity() for r in item.routes()}) != len(item.routes()):
         raise HTTPException(422, "Remove duplicate model routes.")
     return item
@@ -266,6 +299,8 @@ def probe(item: Route) -> None:
 
 
 def _check(item: Profile, actor: str, action: str) -> None:
+    if not item.ready():
+        raise HTTPException(409, "Provider checks paused. Review destinations in Settings.")
     for i, route in enumerate(item.routes()):
         try:
             probe(route)
@@ -278,6 +313,8 @@ def _check(item: Profile, actor: str, action: str) -> None:
 def health() -> dict:
     item = current()
     if item:
+        if not item.ready():
+            raise HTTPException(409, "Provider checks paused. Review destinations in Settings.")
         for route in item.routes():
             probe(route)
     return {**_public(item), "checked_at": db.utcnow().isoformat() + "Z"}
@@ -311,7 +348,11 @@ def activate(request: Request, item: Profile = Depends(_candidate)) -> dict:
                 s.execute(profiles.insert().values(id=1, revision=item.revision, payload=payload))
             s.add(db.AuditEvent(kind="llm", message="LLM configuration activated",
                                 data={"actor": actor, "provider": item.provider, "revision": item.revision,
-                                      "fallbacks": [f.provider for f in item.fallbacks]}))
+                                      "fallbacks": [f.provider for f in item.fallbacks],
+                                      "approvals": [
+                                          {"use": r.approval.use, "retention_days": r.approval.retention_days,
+                                           "digest": hashlib.sha256(r.approval.model_dump_json().encode()).hexdigest()}
+                                          for r in item.routes() if r.approval]}))
     except IntegrityError:
         raise HTTPException(409, "Concurrent change. Reload before updating.") from None
     bus.publish("settings", {"llm_mode": item.provider})

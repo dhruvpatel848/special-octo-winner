@@ -12,7 +12,7 @@ from typing import Literal
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import JSON, text, or_
+from sqlalchemy import JSON, text, or_, case, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from . import cloud_findings, cloud_sources, vendor_api, inventory_feeds, feeds
@@ -112,7 +112,7 @@ class Source(Base):
         fields = self.to_dict()
         for key in ("credential", "lease", "expires"):
             fields.pop(key)
-        fields["running"] = bool(self.lease and self.expires > utcnow())
+        fields["running"] = bool(self.lease and self.expires and self.expires > utcnow())
         if self.credential.startswith("gcp-account:"):
             fields["google_account"] = self.credential.split(":", 1)[1]
         return fields
@@ -285,8 +285,12 @@ def persist(db, source, inventory, values, now):
             observation = record_observation(db,source,key,row,event,evidence,stamp,now)
             for field, value in event.model_dump(exclude={"event_id", "asset_id"}).items():
                 setattr(row, field, value)
-            row.asset_id = hosts.get(str(evidence.get("host","")).casefold())
-            row.evidence = {"event_id":external, "connection_id":source.id, **evidence, "observation":observation}
+            hostname = str(evidence.get("host") or "").casefold()
+            row.asset_id = hosts.get(hostname) if hostname else None
+            row.evidence = {**evidence, "event_id":external, "connection_id":source.id, "observation":observation}
+            if source.provider not in cloud_findings.KINDS:
+                row.evidence["asset_match"] = ("Matched" if row.asset_id else
+                                              "Ambiguous" if hostname and hostname in hosts else "Unmatched")
             row.source = label
     if source.provider in cloud_findings.KINDS or source.provider in ("aws","azure","gcp",*resource_inventory.KINDS):
         cloud_findings.reconcile(db)
@@ -372,8 +376,37 @@ def sync(key, revision, actor, automatic=False):
 @router.get("")
 def catalog():
     with session_scope() as db:
-        return {"providers":vendor_api.PROVIDERS,
-                "connections":[s.public() for s in db.query(Source).order_by(Source.name)]}
+        rows = db.query(Source, CollectionState).outerjoin(
+            CollectionState, Source.id == CollectionState.source).order_by(Source.name)
+        now = utcnow()
+        return {"providers":vendor_api.PROVIDERS, "connections":[
+            dict(s.public(), state=s.collection_status(now), failures=state.failures if state else 0,
+                 failed_since=state.failed_since.isoformat()+"Z" if state and state.failed_since else None,
+                 reports_alerts=s.provider not in CLOUD_INVENTORY | set(access_observations.LABELS) |
+                                {"netbox", "servicenow", "intune"})
+            for s, state in rows]}
+
+
+@router.get("/{key}/quality")
+def correlation_quality(key: str, revision: int):
+    """Inspect retained observations on demand without copying payloads into settings."""
+    with session_scope() as db:
+        require(db, key, revision)
+        reason = case(
+            (Asset.id.is_not(None), "linked"),
+            (Alert.asset_id.is_not(None), "removed"),
+            (Alert.evidence["asset_match"].as_string() == "Ambiguous", "ambiguous"),
+            (or_(func.length(Alert.evidence["host"].as_string()) > 0,
+                 func.json_array_length(Alert.evidence["cloud_keys"]) > 0), "unmatched"),
+            else_="missing")
+        records = db.query(Alert).outerjoin(Asset, Asset.id == Alert.asset_id).filter(
+            Alert.id.like("EXT-%"), Alert.evidence["connection_id"].as_string() == key)
+        counts = dict.fromkeys(("linked", "removed", "ambiguous", "unmatched", "missing"), 0)
+        counts.update(records.with_entities(reason, func.count()).group_by(reason).all())
+        latest = records.filter(Asset.id.is_(None)).with_entities(
+            Alert.id, Alert.ts, reason).order_by(Alert.ts.desc(), Alert.id).limit(10)
+        return {"counts": counts, "recent": [
+            dict(id=aid, ts=ts.isoformat()+"Z", reason=issue) for aid, ts, issue in latest]}
 
 
 @router.post("/test")

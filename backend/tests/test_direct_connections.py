@@ -21,7 +21,7 @@ def api(client, monkeypatch):
     monkeypatch.setenv("AEGIS_INTEGRATION_KEY",Fernet.generate_key().decode())
 
     def call(path="", data=None, role="admin"):
-        return client.request("POST" if path else "GET","/api/integrations/connections"+path,
+        return client.request("POST" if path and "/quality?" not in path else "GET","/api/integrations/connections"+path,
                               json=data, headers={"Authorization":"Bearer "+keys[role]})
     yield call
     with session_scope() as db:
@@ -78,6 +78,9 @@ def test_connection_lifecycle(api, monkeypatch):
     monkeypatch.setattr(http,"exchange",lambda *args:{"unexpected":secret})
     assert api(f"/{key}/sync?revision=4").status_code==502
     assert secret not in api().text and api().json()["connections"][0]["error"]
+    details=api().json()["connections"][0]
+    assert details["state"]=="Failed" and details["failures"]==1 and details["failed_since"]
+    assert not details["reports_alerts"]
     with session_scope() as db:
         current = db.get(c.Source,key)
         before = current.last_success
@@ -131,6 +134,39 @@ def test_graph_pagination_and_oauth(monkeypatch):
     assert len(urls)==3
     with pytest.raises(ValueError):
         vendor_api.fetch("defender",lambda *a,**kw:{"value":[],"@odata.nextLink":"https://evil.example.org/next"},False)
+
+
+def test_asset_quality(api,monkeypatch):
+    secret=secrets.token_urlsafe()
+    config=dict(name="Review coverage",provider="defender",url="https://graph.microsoft.com",
+                username="",auth="Bearer",secret=secret,interval=10,enabled=False)
+    monkeypatch.setattr(http,"exchange",lambda *a:{"value":[]})
+    key=api("/save",config).json()["id"]
+    path=f"/{key}/quality?revision=1"
+    assert api(path,role="operator").status_code==403
+    assert api(path+"9").status_code==409
+    assert api().json()["connections"][0]["reports_alerts"]
+    with session_scope() as db:
+        aid=f"quality-{key}"
+        db.add(Asset(id=aid,hostname=aid,category="server",asset_type="device",environment="it"))
+        samples=[(aid,{}),("deleted-asset",{}),(None,{"asset_match":"Ambiguous"}),
+                 (None,{"host":secret}),(None,{"cloud_keys":[secret]})]+[(None,{})]*10
+        for i,(asset_id,evidence) in enumerate(samples):
+            db.add(c.Alert(id=f"EXT-{key}-{i}",ts=utcnow(),rule="quality",title=secret,
+                           severity="high",confidence=0,asset_id=asset_id,tactic="",technique="",
+                           evidence={"connection_id":key,**evidence}))
+    try:
+        response=api(path)
+        assert response.status_code==200 and secret not in response.text
+        result=response.json()
+        assert result["counts"]==dict(linked=1,removed=1,ambiguous=1,unmatched=2,missing=10)
+        assert len(result["recent"])==10
+        other=api("/save",{**config,"name":"Other coverage"}).json()["id"]
+        assert not any(api(f"/{other}/quality?revision=1").json()["counts"].values())
+    finally:
+        with session_scope() as db:
+            db.query(c.Alert).filter(c.Alert.id.like(f"EXT-{key}-%")).delete()
+            db.query(Asset).filter_by(id=aid).delete()
 
 
 def test_transport_guards():

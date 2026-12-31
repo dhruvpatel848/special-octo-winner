@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Cable, CalendarClock, CheckCircle2, Database, KeyRound, Pause, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,6 +17,10 @@ interface Provider {
   auth: string[]
 }
 interface Connection {
+  state: string
+  failures: number
+  failed_since: string | null
+  reports_alerts: boolean
   google_account?: string
   id: string
   revision: number
@@ -202,6 +207,7 @@ function Editor({ catalog, edit, close }: {
 function Status({source}: {source:Connection}) {
   if (source.running) return <Badge tone="info"><RefreshCw className="motion-safe:animate-spin"/>Syncing</Badge>
   if (!source.enabled) return <Badge><Pause/>Paused</Badge>
+  if (['Stale','Interrupted','Overdue','Failed'].includes(source.state)) return <Badge tone="warn">{source.state}</Badge>
   if (source.error) return <Badge tone="warn">Needs attention</Badge>
   if (!source.last_success) return <Badge tone="violet"><CalendarClock/>Scheduled</Badge>
   return <Badge tone="ok"><CheckCircle2/>Active</Badge>
@@ -211,6 +217,52 @@ const date = (value:string|null) => value
   ? new Date(value).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
   : '—'
 
+const issues = {
+  ambiguous: ['Ambiguous', 'Resolve duplicate inventory identifiers before retrying the sync.'],
+  unmatched: ['No match', 'Check the inventory scope and sync inventory before refreshing alerts.'],
+  removed: ['Asset removed', 'Confirm whether the resource was retired or disappeared from inventory.'],
+  missing: ['No usable identifier', 'Check that the source exports a hostname or a supported cloud resource identifier.'],
+}
+type Issue = keyof typeof issues
+interface Quality {
+  counts: Record<Issue|'linked',number>
+  recent: {id:string;ts:string;reason:Issue}[]
+}
+
+function AssetCoverage({source}: {source:Connection}) {
+  const {data,error,loading,reload}=useApi<Quality>(
+    base+'/'+encodeURIComponent(source.id)+'/quality?revision='+source.revision,['alert','asset'],1000)
+  if (error) return <ErrorState message={error} onRetry={reload}/>
+  if (!data) return <Spinner/>
+  const total=Object.values(data.counts).reduce((a,b)=>a+b,0)
+  const linked=data.counts.linked
+  return <div className="mt-3 grid gap-3 rounded-xl bg-ink-800/60 p-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <strong>{total ? linked.toLocaleString()+' of '+total.toLocaleString()+' retained alerts linked to inventory' : 'No alerts recorded for this connection'}</strong>
+      <Button size="sm" variant="ghost" disabled={loading} onClick={()=>void reload()}><RefreshCw/>Recheck links</Button>
+    </div>
+    {total>0&&<>
+      <div className="h-1.5 overflow-hidden rounded-full bg-ink-700">
+        <div className="h-full bg-ok" style={{width:(linked/total*100)+'%'}}/>
+      </div>
+      <p className="text-xs text-ink-300">Includes closed alerts. A link means an assigned asset still exists. Validate the match and inventory freshness before acting.</p>
+      {(Object.keys(issues) as Issue[]).filter(reason=>data.counts[reason]>0).map(reason=>
+        <div key={reason} className="grid gap-1 sm:grid-cols-[12rem_1fr]">
+          <strong className="text-warn">{data.counts[reason].toLocaleString()} · {issues[reason][0]}</strong>
+          <span>{issues[reason][1]}</span>
+        </div>)}
+      {data.recent.length>0&&<div className="grid gap-2 border-t border-white/10 pt-3">
+        <h5 className="font-medium">Recent unlinked alerts</h5>
+        {data.recent.map(row=><Link key={row.id} to={'/threats?id='+encodeURIComponent(row.id)}
+          className="flex flex-wrap justify-between gap-2 text-ink-200 hover:text-accent">
+          <span>{date(row.ts)} · {issues[row.reason][0]}</span>
+          <span className="text-accent">Inspect {row.id.slice(0,15)}… ↗</span>
+        </Link>)}
+      </div>}
+    </>}
+  </div>
+}
+
 type Action = 'sync' | 'pause' | 'resume' | 'delete'
 const resultLabels = {sync:'Sync requested',pause:'Automatic sync paused',resume:'Automatic sync resumed',delete:'Connection deleted'}
 
@@ -218,6 +270,7 @@ export function Connections() {
   const {data, error, reload} = useApi<Catalog>(base, ['settings'])
   const [edit,setEdit] = useState<Edit>()
   const [pending,setPending] = useState<Connection>()
+  const [review,setReview] = useState('')
   const [busy,setBusy] = useState('')
   const [notice,setNotice] = useState('')
   const [failure,setFailure] = useState('')
@@ -299,6 +352,16 @@ export function Connections() {
             <div><dt>Next sync</dt><dd>{source.enabled?date(source.next_run):'—'}</dd></div>
           </dl>
           {source.error&&<p className="text-warn">{source.error}</p>}
+          {source.failures>0&&<p className="text-warn">Consecutive failures · {source.failures} since {date(source.failed_since)}</p>}
+          {['Stale','Interrupted','Overdue'].includes(source.state)&&
+            <p className="text-warn">Check the scheduler and network access. Retry with Sync now and verify the last successful sync time.</p>}
+          {source.reports_alerts&&<div>
+            <Button size="sm" variant="secondary" disabled={locked} aria-expanded={review===source.id}
+              onClick={()=>setReview(review===source.id?'':source.id)}>
+              <Database/>{review===source.id?'Hide asset coverage':'Review asset coverage'}
+            </Button>
+            {review===source.id&&<AssetCoverage key={source.revision} source={source}/>}
+          </div>}
           {pending?.id===source.id&&<div className="flex flex-wrap items-center gap-2 rounded-lg bg-crit/5 p-3">
             <p className="mr-auto">Delete {pending.name} and its saved credentials?</p>
             <Button disabled={!!busy} variant="danger" onClick={()=>act(pending,'delete')}>Delete connection</Button>

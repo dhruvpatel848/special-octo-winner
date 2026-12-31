@@ -13,18 +13,18 @@ const names = {
 const urls = {
   azure: 'https://your-resource.openai.azure.com/openai/v1',
   bedrock: 'https://bedrock-runtime.us-east-1.amazonaws.com',
-  ollama: 'Leave blank for the deployment server',
+  ollama: 'Blank uses http://127.0.0.1:11434',
   compatible: 'https://your-provider.example/v1',
 }
 
 type Provider = keyof typeof names
 type Route = { provider: Provider; model: string; endpoint: string }
-type Saved = Route & { has_key: boolean }
-type Draft = Route & { credential: string }
-export type Profile = Omit<Saved, 'provider'> & { provider: Provider | null; revision: number; fallbacks: Saved[] }
+type Saved = Route & { has_key: boolean; approval?: { region: string; retention_days: number } | null }
+type Draft = Route & { credential: string; region: string; days: string; approved: boolean }
+export type Profile = Omit<Saved, 'provider'> & { provider: Provider | null; revision: number; fallbacks: Saved[]; ready?: boolean }
 
 function empty(provider: Provider): Draft {
-  return { provider, credential: '', model: '', endpoint: '' }
+  return { provider, credential: '', model: '', endpoint: '', region: '', days: '', approved: false }
 }
 
 function persisted(route: Draft, saved: Saved[]) {
@@ -34,20 +34,23 @@ function persisted(route: Draft, saved: Saved[]) {
 
 export function ProviderForm({ initial, onSave }: { initial: Profile; onSave: () => void }) {
   const saved: Saved[] = [{ ...initial, provider: initial.provider ?? 'offline' }, ...initial.fallbacks]
-  const [routes, set] = useState<Draft[]>(() => saved.map(({ provider, endpoint, model }) =>
-    ({ provider, model, endpoint, credential: '' })))
+  const [routes, set] = useState<Draft[]>(() => saved.map(({ provider, endpoint, model, approval }) =>
+    ({ provider, model, endpoint, credential: '', region: approval?.region ?? '',
+      days: String(approval?.retention_days ?? ''), approved: false })))
   const [busy, setBusy] = useState('')
   const [message, notify] = useState('')
   const [error, fail] = useState('')
   const offline = routes[0].provider === 'offline'
-  const invalid = !offline && routes.some(r => !r.model.trim() ||
+  const invalid = !offline && routes.some(r => !r.model.trim() || !r.approved ||
+    !/^[A-Za-z0-9][A-Za-z0-9 .,_-]{1,63}$/.test(r.region.trim()) ||
+    !/^\d+$/.test(r.days) || Number(r.days)>36500 ||
     (r.provider in urls && r.provider !== 'ollama' && !r.endpoint.trim()) ||
     (!['ollama', 'compatible'].includes(r.provider) && !persisted(r, saved) && !r.credential))
 
   function change(next: Draft[]) {
     notify('')
     fail('')
-    set(next)
+    set(next.map((r,i) => routes.includes(r) && routes[i] !== r ? {...r, approved:false} : r))
   }
   function move(index: number, delta: number) {
     const next = routes.slice()
@@ -56,7 +59,7 @@ export function ProviderForm({ initial, onSave }: { initial: Profile; onSave: ()
     change(next)
   }
   function update(index: number, patch: Partial<Draft>) {
-    const row = { ...routes[index], ...patch }
+    const row = { ...routes[index], approved: false, ...patch }
     if (row.provider === 'offline') return change([row])
     change(routes.map((route, i) => i === index ? row : route))
   }
@@ -64,7 +67,11 @@ export function ProviderForm({ initial, onSave }: { initial: Profile; onSave: ()
     notify('')
     fail('')
     setBusy(action)
-    const [first, ...fallbacks] = routes.map(r => ({ ...r, model: r.model.trim(), endpoint: r.endpoint.trim() }))
+    const [first, ...fallbacks] = routes.map((r,i) => {
+      const target = { provider:r.provider, model:r.model.trim(), endpoint:r.endpoint.trim().replace(/\/+$/, '') }
+      return { ...target, credential:r.credential, approval:offline || !r.approved ? null :
+        {...target, use:i ? 'fallback' : 'primary', region:r.region.trim(), retention_days:Number(r.days)} }
+    })
     try {
       await api(endpoint + '/' + action, {
         method: 'POST', json: { ...first, fallbacks, revision: initial.revision },
@@ -79,6 +86,7 @@ export function ProviderForm({ initial, onSave }: { initial: Profile; onSave: ()
   }
 
   return <div className="space-y-4">
+    {initial.ready === false && <p role="alert" className="text-warn">Routing paused. Review each destination and reactivate this profile to resume.</p>}
     <fieldset disabled={!!busy} className="grid min-w-0 gap-3 text-sm">
       {routes.map((route, i) => {
         const canReuse = persisted(route, saved)
@@ -112,6 +120,21 @@ export function ProviderForm({ initial, onSave }: { initial: Profile; onSave: ()
                 placeholder={canReuse ? 'Leave blank to keep the saved key' : 'Enter a key for this route'}
                 onChange={e => update(i,{credential:e.target.value})}/>
             </label>}
+            <div className="grid gap-3 border-t border-ink-700 pt-3 sm:grid-cols-2">
+              <label className="grid gap-1.5">Processing region
+                <Input value={route.region} maxLength={64} placeholder={route.provider==='bedrock' ? 'Region in the URL' : 'Approved location'}
+                  onChange={e => update(i,{region:e.target.value})}/>
+              </label>
+              <label className="grid gap-1.5">Retention in days
+                <Input type="number" min={0} max={36500} step={1} value={route.days} onChange={e=>update(i,{days:e.target.value})}/>
+              </label>
+            </div>
+            <p className="text-xs text-ink-300">Confirm these terms with the provider. Emberwatch records your review and cannot enforce the provider’s retention policy.</p>
+            <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-1 accent-orange-500" checked={route.approved}
+                onChange={e=>update(i,{approved:e.target.checked})}/>
+              I approve this {i ? 'fallback' : 'primary'} destination for testing and investigation data under these terms.
+            </label>
           </>}
         </div>
       })}

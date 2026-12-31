@@ -148,7 +148,7 @@ try {
   await admin.getByLabel('Policy monitoring project').fill('policy-control')
   await admin.getByLabel('Health monitoring project').fill('health-control')
   await button(admin,'Verify and pin destination')
-  await admin.getByText('Archive verified',{exact:true}).waitFor()
+  await admin.getByText('Checkpoint verified',{exact:true}).waitFor()
   await button(admin,'Checklists')
   await admin.getByLabel('Checklist name').fill('Service sign-off')
   await admin.getByLabel(/Review steps/).fill('Confirm private route\nInspect health evidence')

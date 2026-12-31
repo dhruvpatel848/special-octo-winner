@@ -33,7 +33,13 @@ def vault(tmp_path, monkeypatch):
 
 URL = "/api/integrations/llm"
 SECRET = "test-provider-key-value"
-BODY = {"provider": "claude", "model": "claude-test", "credential": SECRET, "revision": 0}
+def reviewed(route, use="primary"):
+    return {**route, "approval": dict(provider=route["provider"], model=route["model"],
+                                      endpoint=route.get("endpoint", ""), use=use,
+                                      region="us-west-2", retention_days=0)}
+
+
+BODY = reviewed({"provider": "claude", "model": "claude-test", "credential": SECRET, "revision": 0})
 
 
 def test_vault_admin_and_validation(vault):
@@ -75,7 +81,7 @@ def test_ollama_and_offline(vault, monkeypatch):
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"models": [{"name": "local:latest"}]})
 
     monkeypatch.setattr(integration.httpx.Client, "get", probe)
-    body = {"provider": "ollama", "model": "local", "revision": 0}
+    body = reviewed({"provider": "ollama", "model": "local", "revision": 0})
     assert vault.post(URL + "/activate", json={**body, "model": "missing"}).status_code == 422
     assert not llm.managed()
     assert vault.post(URL + "/activate", json=body).is_success
@@ -156,7 +162,7 @@ def test_gateway_wires_seven_provider_formats(vault, monkeypatch, provider, mode
     monkeypatch.setattr(integration.connection_http, "exchange", exchange)
     monkeypatch.setattr(integration.httpx.Client, "get", lambda *_a, **_kw: SimpleNamespace(
         status_code=200, raise_for_status=lambda: None, json=lambda: {"type": "model", "id": model}))
-    payload = {**BODY, "provider": provider, "model": model, "endpoint": endpoint}
+    payload = reviewed({**BODY, "provider": provider, "model": model, "endpoint": endpoint})
     assert vault.post(URL + "/test", json=payload).is_success
     assert vault.post(URL + "/activate", json=payload).is_success
     value, metadata = llm.generate_text("Evidence", "Mission", managed_only=True)
@@ -175,7 +181,8 @@ def test_gateway_order_encryption_rotation_and_schema_fallback(vault, monkeypatc
     tertiary = dict(provider="compatible", model="three", endpoint="https://backup.example/v1",
                     credential="third-fixture-key")
     monkeypatch.setattr(integration, "probe", lambda _: None)
-    response = vault.post(URL + "/activate", json={**primary, "fallbacks": [secondary, tertiary]})
+    response = vault.post(URL + "/activate", json={**reviewed(primary), "fallbacks": [
+        reviewed(secondary, "fallback"), reviewed(tertiary, "fallback")]})
     assert response.is_success and len(response.json()["fallbacks"]) == 2
     with db.session_scope() as s:
         data = response.text + s.scalar(select(integration.profiles.c.payload)) + str([e.to_dict() for e in s.query(db.AuditEvent)])
@@ -198,7 +205,7 @@ def test_gateway_order_encryption_rotation_and_schema_fallback(vault, monkeypatc
     assert meta["fallback_from"] == "openai" and meta["fallback_index"] == 2
     assert attempts == ["one", "two", "three"] and SECRET not in str(meta)
     changed = {**tertiary, "endpoint": "https://other.example/v1", "credential": ""}
-    assert vault.post(URL + "/activate", json={**changed, "revision": 1}).is_success
+    assert vault.post(URL + "/activate", json=reviewed({**changed, "revision": 1})).is_success
     assert not integration.current().credential.get_secret_value()
     assert vault.post(URL + "/activate", json={**primary, "revision": 1}).status_code == 409
     assert vault.post(URL + "/activate", json={"revision": 2, "provider": "offline"}).is_success
@@ -218,6 +225,40 @@ def test_gateway_rejects_unsafe_destinations_and_ambient_fallback(vault, monkeyp
     ):
         result = vault.post(URL + "/test", json={**BODY, "provider": provider, "endpoint": target})
         assert result.status_code == 422 and SECRET not in result.text
-    result = vault.post(URL + "/test", json={**BODY, "provider": "compatible", "endpoint": "https://169.254.169.254"})
+    result = vault.post(URL + "/test", json=reviewed({**BODY, "provider": "compatible", "endpoint": "https://169.254.169.254"}))
     assert result.status_code == 502 and SECRET not in result.text
     assert vault.get(URL).json()["revision"] == 0
+
+
+def test_destination_consent_is_required_before_any_probe(vault, monkeypatch):
+    monkeypatch.setattr(integration, "probe", lambda _: pytest.fail("No unapproved probe"))
+    for change in ({"approval": None}, {"model": "claude-other"},
+                   {"approval": {**BODY["approval"], "use": "fallback"}},
+                   {"approval": {**BODY["approval"], "retention_days": -1}},
+                   {"approval": {**BODY["approval"], "region": SECRET}},
+                   {"fallbacks": [reviewed(dict(provider="openai", credential=SECRET, model="model"))]}):
+        for path in ("/test", "/activate"):
+            response = vault.post(URL + path, json={**BODY, **change})
+            assert response.status_code == 422 and SECRET not in response.text
+
+
+def test_old_envelope_stays_readable_but_never_sends(vault, monkeypatch):
+    import json
+    monkeypatch.setattr(integration, "probe", lambda _: pytest.fail("Unreviewed health check"))
+    monkeypatch.setattr(integration, "complete", lambda *_: pytest.fail("Unreviewed model"))
+    monkeypatch.setattr(llm.settings, "anthropic_api_key", SECRET)
+    assert llm.resolve_mode() == "offline"
+    assert llm.generate_text("sample", "system")[0] is None
+    raw = json.dumps(dict(provider="claude", credential=SECRET, model="claude-test", revision=1))
+    with db.session_scope() as session:
+        session.execute(integration.profiles.insert().values(
+            id=1, revision=1, payload=integration._box().encrypt(raw.encode()).decode()))
+    info = vault.get(URL).json()
+    assert info["has_key"] and not info["ready"] and SECRET not in str(info)
+    assert vault.get(URL + "/health").status_code == 409
+    assert llm.provider_status()["active"] == "offline"
+    assert llm.generate_text("sample", "system")[0] is None
+    monkeypatch.setattr(integration, "probe", lambda _: None)
+    result = vault.post(URL + "/activate", json={**BODY, "credential": "", "revision": 1})
+    assert result.json()["ready"] and result.json()["has_key"]
+    assert llm.resolve_mode() == "claude"

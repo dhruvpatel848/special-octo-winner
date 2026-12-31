@@ -113,3 +113,36 @@ def test_summary_includes_older_cases_and_ignores_clock_regression(report, setup
     assert result["cases"][0]["id"] == "50"
     assert result["cases"][0]["decision_seconds"] is None
     assert result["median_decision_seconds"] == 24.5
+
+def test_matched_reviews_require_admin_and_unique_final_decision(client, setup):
+    from datetime import timedelta
+    from app.db import Approval, PilotBaseline, session_scope, utcnow
+    actors = setup[0]
+    url = BASE + "/pilot"
+    rid = "FIX-" + "a"*20
+    prior = dict(review_id=rid, seconds=120, source="manual", complete_before=True, complete_after=False)
+    admin = actors["admin"]
+    for role in ("ops","security"):
+        assert client.get(url, headers=actors[role]).status_code == 403
+        assert client.post(url, headers=actors[role], json=prior).status_code == 403
+    assert client.post(url, headers=admin, json=prior).status_code == 404
+    now = utcnow()
+    try:
+        with session_scope() as db:
+            db.add(Approval(id=rid,kind="asset_fix",title="Timed review",description="",
+                            created_at=now, status="pending"))
+        assert client.post(url, headers=admin, json=prior).status_code == 404
+        with session_scope() as db:
+            row=db.get(Approval,rid)
+            row.status="rejected"
+            row.decided_at=now+timedelta(seconds=90)
+        assert client.post(url,headers=admin,json={**prior,"seconds":0}).status_code == 422
+        assert client.post(url,headers=admin,json=prior).status_code == 200
+        assert client.post(url,headers=admin,json=prior).status_code == 409
+        result=client.get(url,headers=admin).json()
+        assert result["groups"] == [dict(source="manual",count=1,baseline=120,measured=90,
+                                        change_pct=25,complete_before=1,complete_after=0)]
+    finally:
+        with session_scope() as db:
+            db.query(PilotBaseline).filter_by(review_id=rid).delete()
+            db.query(Approval).filter_by(id=rid).delete()

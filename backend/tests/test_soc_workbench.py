@@ -33,6 +33,10 @@ def workbench(resources, monkeypatch):
     route = vault.Profile(revision=1, provider="compatible", endpoint="https://primary.test/v1",
                           model="model-1", fallbacks=[vault.Route(provider="compatible",
                               endpoint="https://alternate.test/v1", model="model-2")])
+    for i, destination in enumerate(route.routes()):
+        destination.approval = vault.DestinationApproval(provider=destination.provider,
+            endpoint=destination.endpoint, model=destination.model, use="fallback" if i else "primary",
+            region="local", retention_days=0)
     monkeypatch.setattr(vault, "current", lambda: route)
     answer = dict(assessment="Investigate service context", uncertainty="No compromise confirmed",
                   next_check="Validate the private route", citations=["detection"])

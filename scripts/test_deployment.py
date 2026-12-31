@@ -94,7 +94,8 @@ class DeploymentTests(unittest.TestCase):
             for key, value in (("AEGIS_ORIGIN", "http://localhost:8081"),
                                ("AEGIS_ORIGIN", "http://soc.example.org"),
                                ("AEGIS_ORIGIN", "https://soc.example.org/path"),
-                               ("EMBER_ADMIN_EMAIL", "owner@"), ("AEGIS_ADMIN_TOKEN", ""),
+                               ("EMBER_ADMIN_EMAIL", "owner@"), ("EMBER_ADMIN_EMAIL", "admin@example.INVALID"),
+                               ("AEGIS_ADMIN_TOKEN", ""),
                                ("AEGIS_INTEGRATION_KEY", backup), ("AEGIS_INTEGRATION_KEY", "invalid")):
                 with self.subTest(key=key), mock.patch.dict(env, {key: value}), self.assertRaises(ValueError):
                     check()

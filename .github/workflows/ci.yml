@@ -45,6 +45,7 @@ jobs:
       - name: Validate installation and encrypted recovery
         run: |
           python scripts/test_deployment.py
+          python scripts/test_host_health.py
           python scripts/deploy.py init
           export EMBER_ADMIN_EMAIL=ci-admin@example.org
           python scripts/deploy.py check

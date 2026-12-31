@@ -134,15 +134,63 @@ function Tickets({scopes}:{scopes:any[]}){
   </fieldset>
 }
 
+const sources = {existing:'Current workflow',falcon:'Falcon',cortex:'Cortex',manual:'Manual review'}
+type Pilot = {choices:{id:string,title:string,status:string,decided:string}[],unmatched:number,
+  groups:{source:keyof typeof sources,count:number,baseline:number,measured:number,change_pct:number,
+    complete_before:number,complete_after:number}[]}
+
+function PilotComparison(){
+  const {data,error,reload}=useApi<Pilot>(base+'pilot')
+  const {busy,send,feedback}=useAction()
+  const field="block w-full rounded-lg bg-ink-800 p-2 text-sm"
+  if(error)return <ErrorState message={error} onRetry={reload}/>
+  if(!data)return <Spinner/>
+  return <section className={panel}>
+    <div className="flex items-center justify-between"><h3>Matched asset reviews</h3>
+      <Button variant="ghost" size="sm" onClick={reload}>Refresh comparisons</Button></div>
+    <p className={hint}>Compare submission to decision, including waiting time. Baselines and evidence completeness are administrator assessments. Emberwatch times are measured. Only matched reviews count.</p>
+    {data.groups.map(g=><div key={g.source} className="rounded-xl bg-ink-800 p-4">
+      <b>{sources[g.source]} · {g.count} matched</b>
+      <p>Median time {duration(g.baseline)} → {duration(g.measured)} · {Math.abs(g.change_pct)}% {g.change_pct<0?'longer':g.change_pct>0?'shorter':'change'}</p>
+      <p className={hint}>Complete evidence {g.complete_before}/{g.count} → {g.complete_after}/{g.count}</p>
+    </div>)}
+    {feedback}
+    {data.unmatched===0?<p>No unmatched decisions. Complete a review in Approvals to add a comparison.</p>:
+      <form onSubmit={e=>{
+        e.preventDefault()
+        const form=e.currentTarget
+        const values=new FormData(form)
+        void send('pilot',{review_id:values.get('review'),source:values.get('source'),seconds:Number(values.get('seconds')),
+          complete_before:values.get('before')==='yes',complete_after:values.get('after')==='yes'},
+          'Comparison recorded.',()=>{form.reset();reload()})
+      }}>
+        <fieldset disabled={busy} className="grid gap-3 md:grid-cols-2">
+          <label className="md:col-span-2">Asset decision · {data.unmatched} unmatched (latest 100)
+            <select required name="review" className={field}><option value="">Select a decision</option>
+              {data.choices.map(v=><option key={v.id} value={v.id}>{v.title} · {v.status} · {new Date(v.decided).toLocaleString()} · {v.id}</option>)}</select></label>
+          <label>Baseline workflow<select name="source" required className={field}>
+            <option value="">Choose workflow</option>{Object.entries(sources).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+          <label>Baseline seconds<Input type="number" min={1} max={2592000} name="seconds" required/></label>
+          {(['before','after'] as const).map(k=><label key={k}>Complete evidence in {k==='before'?'baseline':'Emberwatch'}?
+            <select required name={k} className={field}><option value="">Assess evidence</option>
+              <option value="yes">Yes</option><option value="no">No</option></select></label>)}
+          <label className={hint}><input type="checkbox" required/> Equivalent case and timing rules. This entry is final.</label>
+          <Button type="submit">Record comparison</Button>
+        </fieldset>
+      </form>}
+  </section>
+}
+
 export function CaseOperations({data,reload}:{data:{templates:Checklist[],scopes:any[]},reload:()=>void}){
   const [view,select]=useState('')
   return <div className="space-y-3">
     <div className="flex flex-wrap gap-2">
-      {([['Outcomes',ChartNoAxesCombined],['Checklists',ClipboardCheck],['Ticket sync',Ticket]] as const).map(([label,Icon])=>
+      {([['Outcomes',ChartNoAxesCombined],['Pilot comparison',ChartNoAxesCombined],['Checklists',ClipboardCheck],['Ticket sync',Ticket]] as const).map(([label,Icon])=>
         <Button key={label} size="sm" variant={view===label?'default':'secondary'} aria-pressed={view===label}
           onClick={()=>select(view===label?'':label)}><Icon/>{label}</Button>)}
     </div>
     {view==='Outcomes'&&<Outcomes/>}
+    {view==='Pilot comparison'&&<PilotComparison/>}
     {view==='Checklists'&&<Templates templates={data.templates} reload={reload}/>}
     {view==='Ticket sync'&&<Tickets scopes={data.scopes}/>}
   </div>

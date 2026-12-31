@@ -265,6 +265,15 @@ class Approval(Base):
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class PilotBaseline(Base):
+    __tablename__ = "pilot_baselines"
+    review_id: Mapped[str] = mapped_column(String, primary_key=True)
+    seconds: Mapped[int] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String)
+    complete_before: Mapped[bool] = mapped_column(Boolean)
+    complete_after: Mapped[bool] = mapped_column(Boolean)
+
+
 class AgentVersion(Base):
     __tablename__ = "agent_registry"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
