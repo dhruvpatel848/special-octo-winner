@@ -141,3 +141,7 @@ After building the frontend, run `node scripts/check-fix-review.mjs` from the fr
 ## Optional GCP change control
 
 See [integration setup and controlled GCP testing](UPGRADE.md). The workspace starts without enrolled policies. Settings → Enforcement can change an eligible Google Cloud firewall after enrollment and approval independently of host write settings. Keep delegation unconfigured outside an authorized disposable project. Live validation remains outstanding.
+
+## Linux release checks
+
+Direct HTTPS startup checks the certificate and key from inside the unprivileged frontend image before starting the API. If the check fails, verify the container's mapped group and directory access. Keep the private key inaccessible to other users. Upgrades add time and source indexes to telemetry. Reserve disk space and a maintenance window for the first migration on a large database. For encrypted secondary copies and failure alerts, follow [secondary storage](HOST_HEALTH.md#secondary-storage-on-linux).

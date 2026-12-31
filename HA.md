@@ -36,7 +36,8 @@ flowchart TD
   V -->|cold backup| C[Encrypted archive]
   C --> T[Disposable restore]
   T -->|only on success| O[Protected backup directory]
-  O -->|operator replication| D[Independent recovery site]
+  O -->|optional verified ciphertext copy| D[Mounted recovery storage]
+  D -->|separate recovery host| R[Restore and validate with dispatch off]
   H[Host monitor] -->|status changes| W[External HTTPS webhook]
 ~~~
 

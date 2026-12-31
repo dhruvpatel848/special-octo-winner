@@ -21,7 +21,7 @@ KEYS = ["AEGIS_BACKUP_KEY","AEGIS_INTEGRATION_KEY","AEGIS_ADMIN_TOKEN"]
 TEST = """
 import os
 from cryptography.fernet import Fernet
-from app.db import Asset,session_scope,Alert,utcnow
+from app.db import Asset,session_scope,Alert,utcnow,TelemetryEvent
 from app.enforcement import storage,record,verify_chain
 assert os.environ['EMBER_GCP_DISPATCH']=='off' and os.environ['ENABLE_LEGACY_HOST_WRITES']=='0'
 box=Fernet(os.environ['AEGIS_INTEGRATION_KEY'])
@@ -29,12 +29,18 @@ with session_scope() as db:
     if source:
         db.add(Asset(id=marker,hostname=marker,environment='cloud',asset_type='vm',category='cloud'))
         db.flush()
+        for batch in range(100):
+            db.bulk_insert_mappings(TelemetryEvent,[
+                dict(asset_id=marker,source='edr',event_type='heartbeat',ts=utcnow(),
+                     payload={'sequence':batch*1000+i}) for i in range(1000)])
         db.add(Alert(id=marker,asset_id=marker,ts=utcnow(),severity='low',rule='drill',title='Recovery check',
                      confidence=1,tactic='Observation',technique='Observation',
                      evidence={'proof':box.encrypt(marker.encode()).decode()}))
     else:
         alert=db.get(Alert,marker)
         assert db.get(Asset,alert.asset_id).hostname==marker
+        assert db.get(Asset,marker+'-late') is None
+        assert db.query(TelemetryEvent).filter_by(asset_id=marker).count()==100000
         assert box.decrypt(alert.evidence['proof'])==marker.encode()
 with storage().transaction() as db:
     if source:
@@ -42,6 +48,7 @@ with storage().transaction() as db:
     else:
         assert db.execute('select frozen from control').fetchone()[0]
     assert verify_chain(db)
+    assert any(marker in row[-2] for row in db.execute("select * from journal"))
 """
 
 
@@ -102,16 +109,24 @@ def exercise(folder, key, marker, source):
             job(*compose,"exec","-T","backend","python","-",
                 input=(f"source={source}\nmarker={marker!r}\n"+TEST).encode())
             if source:
-                with tempfile.TemporaryDirectory() as repo:
-                    job(sys.executable,"scripts/verified_backup.py","--backup-dir",repo,"--allow-downtime")
-                    snapshot, = Path(repo).glob("*.aegis")
+                with tempfile.TemporaryDirectory() as repo, tempfile.TemporaryDirectory(dir="/dev/shm") as replica:
+                    job(sys.executable,"scripts/verified_backup.py","--backup-dir",repo,
+                        "--replica-dir",replica,"--allow-downtime")
+                    snapshot, = Path(replica).glob("*.aegis")
+                    assert snapshot.read_bytes()==(Path(repo)/snapshot.name).read_bytes()
                     archive.write_bytes(snapshot.read_bytes())
+                late = marker+"-late"
+                job(*compose,"exec","-T","backend","python","-",input=(
+                    "from app.db import Asset,session_scope\n"
+                    f"with session_scope() as db: db.add(Asset(id={late!r},hostname={late!r},"
+                    "environment='cloud',asset_type='vm',category='cloud'))\n"
+                    f"with session_scope() as db: assert db.get(Asset,{late!r})\n").encode())
                 values = dict(s.split("=",1) for s in path.read_text().splitlines() if s.startswith("AEGIS_"))
                 payload = dict(keys=[values[k] for k in KEYS],marker=marker,
                                hash=hashlib.sha256(archive.read_bytes()).hexdigest())
                 wrapped.write_bytes(key.encrypt(json.dumps(payload).encode(),PAD))
             else:
-                print("Health, asset, linked alert, decryption, audit chain, freeze and dispatch passed.",
+                print("Health, 100000 events, snapshot boundary, asset, alert, decryption, audit chain, freeze and dispatch passed.",
                       "Restore including build and negative test seconds",round(time.monotonic()-start,2))
         finally:
             job(*compose,"down","-v","--rmi","local")

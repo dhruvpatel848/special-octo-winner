@@ -70,6 +70,19 @@ Create a dedicated owner-only directory outside the installation and protect its
 
     python3 scripts/verified_backup.py --backup-dir "$BACKUPS" --keep 14 --allow-downtime
 
+### Secondary storage on Linux
+
+Mount a separately administered recovery filesystem using an authenticated, encrypted transport managed by your infrastructure team. Create an absolute owner-only directory (0700) on that mount for each deployment. Set REPLICA to that directory. Keep BACKUPS on a different filesystem and reserve space for at least one additional complete archive. Test support for exclusive files, hard links and directory fsync before scheduling. Run these commands from the installation root, adding --ha for the paired deployment.
+
+    python3 scripts/verified_backup.py --backup-dir "$BACKUPS" --replica-dir "$REPLICA" --keep 14 --allow-downtime
+    python3 scripts/host_health.py --backup-dir "$BACKUPS" --replica-dir "$REPLICA" --max-backup-hours 26
+
+The job checks the destination before downtime, rejects the installation and backup filesystems, and holds an open directory handle to avoid silently switching to a local path if a mount disappears. After local restore verification it copies the ciphertext, flushes and rereads it, compares SHA-256, then publishes without replacing an existing file. Keep the returned archive name and digest in a separate protected log. A replication failure returns nonzero, preserves the local archive and skips pruning on that run. Confirm the mount, repair permissions or capacity, then schedule a new backup. Investigate gaps before the next local retention cycle.
+
+The monitor checks free capacity and the latest local archive's presence and size on the replica. Use the same webhook configuration as the normal health job. A matching size cannot prove content integrity. Verify the independently recorded digest and restore periodically. The script never prunes remote copies. Configure retention and immutability separately at the recovery site. Device identity cannot establish physical location, retention or durability. Monitor missing jobs and mount outages externally.
+
+### Scheduling
+
 Example crontab for the standard stack after setting the absolute installation and backup paths as cron environment variables
 
     15 2 * * * cd "$INSTALL" && /usr/bin/python3 scripts/verified_backup.py --backup-dir "$BACKUPS" --keep 14 --allow-downtime
