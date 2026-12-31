@@ -8,8 +8,15 @@ from fastapi.responses import JSONResponse, Response
 from .db import engine
 
 
+COUNTERS_READY = """SELECT count(*)=4 FROM sqlite_master
+    WHERE (type='table' AND name='telemetry_counts')
+       OR (type='trigger' AND tbl_name='telemetry' AND name IN
+          ('telemetry_v1_INSERT','telemetry_v1_DELETE','telemetry_v1_UPDATE'))"""
+
+
 def install_telemetry_counts(db):
     """Backfill once under the writer lock and maintain counts within each mutation."""
+    rebuild = not db.execute(COUNTERS_READY).fetchone()[0]
     db.execute("""CREATE TABLE IF NOT EXISTS telemetry_counts(
         source TEXT NOT NULL, parsed INTEGER NOT NULL, n INTEGER NOT NULL CHECK(n>=0),
         PRIMARY KEY(source,parsed))""")
@@ -20,10 +27,10 @@ def install_telemetry_counts(db):
     for event,body in [("INSERT",plus),("DELETE",minus),("UPDATE OF source,parsed",minus+plus)]:
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS telemetry_v1_{event.split()[0]}
                        AFTER {event} ON telemetry BEGIN {body} END""")
-    if not db.execute("SELECT 1 FROM projection_epoch WHERE name='telemetry_v1'").fetchone():
+    if rebuild or not db.execute("SELECT 1 FROM projection_epoch WHERE name='telemetry_v1'").fetchone():
         db.execute("DELETE FROM telemetry_counts")
         db.execute("INSERT INTO telemetry_counts SELECT source,parsed,count(*) FROM telemetry GROUP BY source,parsed")
-        db.execute("INSERT INTO projection_epoch VALUES('telemetry_v1',1)")
+        db.execute("INSERT OR IGNORE INTO projection_epoch VALUES('telemetry_v1',1)")
 
 
 def telemetry_counts(session):
@@ -31,7 +38,8 @@ def telemetry_counts(session):
     from .access import access
     from .db import TelemetryEvent as Event
 
-    if access.production and session.get_bind().name == "sqlite":
+    if (access.production and session.get_bind().name == "sqlite"
+            and session.execute(text(COUNTERS_READY)).scalar()):
         session.flush()
         rows = session.execute(text("SELECT source,parsed,n FROM telemetry_counts ORDER BY source"))
     else:

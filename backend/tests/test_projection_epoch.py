@@ -24,6 +24,12 @@ def test_telemetry_projection_backfills_and_tracks_transactions():
         verify()
         db.rollback()
         verify()
+        db.execute("DROP TRIGGER telemetry_v1_INSERT")
+        db.execute("INSERT INTO telemetry VALUES(5,'dns',1)")
+        assert not db.execute(read_snapshot.COUNTERS_READY).fetchone()[0]
+        read_snapshot.install_telemetry_counts(db)
+        assert db.execute(read_snapshot.COUNTERS_READY).fetchone()[0]
+        verify()
         db.execute("DELETE FROM telemetry")
         verify()
 
