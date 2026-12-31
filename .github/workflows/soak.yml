@@ -1,0 +1,28 @@
+name: Linux sustained observation
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        type: choice
+        options: ['3600', '1800', '300']
+        default: '3600'
+        required: true
+permissions:
+  contents: read
+jobs:
+  soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - run: pip install -r backend/requirements.txt
+      - run: python scripts/package_release.py
+      - name: Exercise TLS, MFA, concurrent reads and writes, crash recovery and disabled dispatch
+        env:
+          EMBER_MIXED_SECONDS: ${{ inputs.seconds }}
+        run: python -u scripts/load_release.py

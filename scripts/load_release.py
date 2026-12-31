@@ -261,7 +261,21 @@ def exercise(root, run, duration):
                            input=f"duration={duration}\n"+MIXED,text=True)
         reads=pool.submit(investigate)
         stage(clients[:20], mix, 25, 1)
-        stage(clients, mix, duration-20, 2)
+        remaining = duration-20
+        counts = 0
+        failures = 0
+        while remaining:
+            seconds = min(300, remaining)
+            result = stage(clients, mix, seconds, 2, strict=False)
+            counts += len(result)
+            failures += sum(row[1] != "200" for row in result)
+            remaining -= seconds
+            run("docker","compose","exec","-T","backend","python","-c",
+                "from pathlib import Path; import shutil; p=Path('/sys/fs/cgroup/memory.current'); "
+                "print('memory MiB',int(p.read_text())//2**20 if p.exists() else 'unknown',"
+                "'free MiB',shutil.disk_usage('/data').free//2**20)")
+        print("Full concurrency requests",counts,"failures",failures)
+        assert failures==0
         writes.result()
         print("Workbench count and p95 ms",reads.result())
     # Only exercise the throwaway project created below.
@@ -282,7 +296,7 @@ def exercise(root, run, duration):
     print("Single-host writer recovery seconds",round(time.monotonic()-start,2))
 
 
-def stage(clients, paths, seconds, delay):
+def stage(clients, paths, seconds, delay, strict=True):
     start = time.perf_counter()
 
     def work(i):
@@ -336,7 +350,8 @@ def stage(clients, paths, seconds, delay):
                 len(values),
                 *[round(values[ceil(len(values) * q) - 1]) for q in (0.5, 0.95, 0.99)],
             )
-    assert rows and all(r[1] == "200" for r in rows)
+    assert rows and (not strict or all(r[1] == "200" for r in rows))
+    return rows
 
 
 def main():
