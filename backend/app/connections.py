@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import JSON, text, or_, case, func
 from sqlalchemy.orm import Mapped, mapped_column
 
-from . import cloud_findings, cloud_sources, vendor_api, inventory_feeds, feeds
+from . import cloud_findings, cloud_sources, vendor_api, inventory_feeds, feeds, discovery
 from .access import access, digest
 from .connection_http import ConnectionFailure, RateLimited, validate_url, transport
 from . import resource_inventory, cloud_graph, access_observations
@@ -23,11 +23,11 @@ from .db import dumps, Base, Asset, Alert, AuditEvent, session_scope, utcnow
 from .events import bus
 
 router = APIRouter(prefix="/api/integrations/connections")
-providers = {p["id"]: p for p in vendor_api.PROVIDERS}
+providers = {p["id"]: p for p in vendor_api.PROVIDERS + discovery.PROVIDERS}
 GUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 
 
-CLOUD_INVENTORY = {"aws", "azure", "gcp", *resource_inventory.KINDS}
+CLOUD_INVENTORY = {"aws", "azure", "gcp", *resource_inventory.KINDS, *discovery.AWS}
 
 
 class ObservationRevision(Base):
@@ -113,12 +113,15 @@ class Source(Base):
         for key in ("credential", "lease", "expires"):
             fields.pop(key)
         fields["running"] = bool(self.lease and self.expires and self.expires > utcnow())
+        if self.provider == "mapped_inventory" and getattr(self,"mapping",None):
+            fields["mapping"] = self.mapping.model_dump()
         if self.credential.startswith("gcp-account:"):
             fields["google_account"] = self.credential.split(":", 1)[1]
         return fields
 
 
 class Config(BaseModel):
+    mapping: discovery.Mapping | None = None
     model_config = ConfigDict(extra="forbid")
     id: str | None = None
     revision: int | None = None
@@ -149,12 +152,16 @@ def require(db, key, revision):
 
 
 def prepare(config):
+    if (config.provider=="mapped_inventory") != (config.mapping is not None):
+        raise ConnectionFailure("Set a field mapping only for custom inventory.")
     provider = providers.get(config.provider)
     if not provider or config.auth not in provider["auth"]:
         raise ConnectionFailure("Select a supported authentication method.")
     config.url = config.url.strip().rstrip("/")
     config.name = config.name.strip()
     validate_url(config.url, config.provider)
+    if config.provider in discovery.AWS and not re.fullmatch(cloud_sources.ENDPOINTS["aws_assets"],config.url):
+        raise ConnectionFailure("Use a regional AWS Config URL.")
     cloud_sources.validate(config)
     if config.auth == "Microsoft OAuth":
         if not re.fullmatch(GUID + "/" + GUID, config.username):
@@ -185,6 +192,8 @@ def prepare(config):
 
 def download(config, secret, test=False, since=None):
     try:
+        if config.provider in discovery.IDS:
+            return True, discovery.collect(config,transport(config,secret),test)
         if config.provider in access_observations.LABELS:
             return False, access_observations.download(config,transport(config,secret))
         kind, items = vendor_api.fetch(config.provider, transport(config, secret), test, since=since)
@@ -199,7 +208,10 @@ def download(config, secret, test=False, since=None):
                 cloud_keys = dict(cloud_findings.inventory_keys(config,item) for item in items)
                 items = [{k:v for k,v in item.items() if not k.startswith("_")} for item in items]
             for i in range(0,len(items),250):
-                values.update(inventory_feeds.records(kind, items[i:i+250]))
+                batch = inventory_feeds.records(kind, items[i:i+250])
+                if values.keys() & batch.keys():
+                    raise ConnectionFailure("Duplicate inventory identifiers across pages.")
+                values.update(batch)
             for key,aliases in cloud_keys.items():
                 values[key]["_cloud_keys"] = aliases
             if config.provider in resource_inventory.KINDS:
@@ -235,6 +247,12 @@ def download(config, secret, test=False, since=None):
 
 
 def persist(db, source, inventory, values, now):
+    if source.provider in discovery.IDS:
+        discovery.apply(db,source,values,now,providers[source.provider]["label"])
+        if source.provider in discovery.AWS:
+            cloud_findings.reconcile(db)
+        source.count = len(values)
+        return
     if source.provider in access_observations.LABELS:
         db.merge(access_observations.Snapshot(source=source.id,counts=values))
         if isinstance(values, access_observations.GoogleWindow):
@@ -256,7 +274,7 @@ def persist(db, source, inventory, values, now):
                 old.software = {k:v for k,v in old.software.items() if k not in ("cloud_facts","cloud_keys")}
     hosts = {}
     if not inventory and values:
-        for aid, hostname in db.query(Asset.id, Asset.hostname):
+        for aid, hostname in db.query(Asset.id, Asset.hostname).filter(Asset.status!="stale"):
             key = hostname.casefold()
             hosts[key] = aid if key not in hosts else None
     label = providers[source.provider]["label"] + " · " + source.name
@@ -305,6 +323,8 @@ def sync(key, revision, actor, automatic=False):
         row = require(db,key,revision)
         if automatic and (not row.enabled or not row.next_run or row.next_run > start):
             return
+        if row.provider=="mapped_inventory":
+            row.mapping = discovery.Mapping.model_validate(db.get(discovery.Spec,key).fields)
         if row.lease and row.expires > start:
             raise HTTPException(409,"A sync is already in progress.")
         state = db.get(CollectionState, key)
@@ -379,11 +399,13 @@ def catalog():
         rows = db.query(Source, CollectionState).outerjoin(
             CollectionState, Source.id == CollectionState.source).order_by(Source.name)
         now = utcnow()
-        return {"providers":vendor_api.PROVIDERS, "connections":[
+        specs = {s.source:s.fields for s in db.query(discovery.Spec)}
+        return {"providers":list(providers.values()), "connections":[
             dict(s.public(), state=s.collection_status(now), failures=state.failures if state else 0,
+                 **({"mapping":specs[s.id]} if s.id in specs else {}),
                  failed_since=state.failed_since.isoformat()+"Z" if state and state.failed_since else None,
                  reports_alerts=s.provider not in CLOUD_INVENTORY | set(access_observations.LABELS) |
-                                {"netbox", "servicenow", "intune"})
+                                {"netbox", "servicenow", "intune"} | discovery.IDS)
             for s, state in rows]}
 
 
@@ -426,7 +448,14 @@ def configure(config: Config, request: Request):
             raise HTTPException(409,"Choose a unique connection name.")
         if config.id:
             row = require(db,config.id,config.revision)
-            if row.url != config.url or row.username != config.username or row.auth != config.auth or config.secret.get_secret_value():
+            if row.provider in discovery.IDS and row.url != config.url:
+                raise HTTPException(409,"Create a new source for a different inventory address.")
+            if config.mapping:
+                old = db.get(discovery.Spec,row.id).fields
+                if any(old[k]!=getattr(config.mapping,k) for k in ("namespace","external_id","rows")):
+                    raise HTTPException(409,"Create a new source for a different identity mapping.")
+            if (row.url != config.url or row.username != config.username or row.auth != config.auth
+                    or config.secret.get_secret_value() or (config.mapping and old != config.mapping.model_dump())):
                 if row.provider in CLOUD_INVENTORY:
                     persist(db,row,True,{},utcnow())
                 db.query(CollectionState).filter_by(source=row.id).delete()
@@ -436,9 +465,12 @@ def configure(config: Config, request: Request):
         else:
             row = Source(id=secrets.token_hex(12),revision=0)
             db.add(row)
-        for key, value in config.model_dump(exclude={"id","revision","secret"}).items():
+        for key, value in config.model_dump(exclude={"id","revision","secret","mapping"}).items():
             setattr(row,key,value)
         row.credential = cipher().encrypt(secret.encode()).decode()
+        if config.mapping:
+            row.mapping = config.mapping
+            db.merge(discovery.Spec(source=row.id,fields=config.mapping.model_dump()))
         row.revision += 1
         row.lease = row.expires = row.error = None
         row.next_run = utcnow() if row.enabled else None
@@ -465,8 +497,9 @@ def action(key: str, action: Literal["sync","pause","resume","delete"], revision
         row.next_run = utcnow() if row.enabled else None
         audit(db,row,request.state.principal,"API connection " + action)
         if action == "delete":
-            if row.provider in CLOUD_INVENTORY:
+            if row.provider in CLOUD_INVENTORY or row.provider in discovery.IDS:
                 persist(db,row,True,{},utcnow())
+            db.query(discovery.Spec).filter_by(source=key).delete()
             db.query(access_observations.Snapshot).filter_by(source=row.id).delete()
             db.query(CollectionState).filter_by(source=key).delete()
             db.delete(row)

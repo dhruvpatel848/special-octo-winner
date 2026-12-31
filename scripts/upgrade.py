@@ -139,6 +139,8 @@ def check_running(project, volume, images=None):
         if images:
             require(found[service] == images[service], f"Unexpected {service} image.")
         if service == "backend":
+            require(not any(v.startswith("EMBER_INSTANCE=") for v in info["Config"]["Env"]),
+                    "Stop the HA overlay and return to standard Compose before upgrading.")
             require(any(m["Destination"] == "/data" and m.get("Name") == volume for m in info["Mounts"]),
                     "Running backend does not use the configured data volume.")
             require(not any(v.startswith("EMBER_GCP_DISPATCH=") and v != "EMBER_GCP_DISPATCH=off"

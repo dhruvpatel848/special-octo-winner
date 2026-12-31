@@ -5,12 +5,17 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import http.server
+import ssl
+import threading
+import datetime as dt
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
 import host_health as health
+import verified_backup as backup
 
 
 class HostHealthTests(unittest.TestCase):
@@ -68,6 +73,89 @@ class HostHealthTests(unittest.TestCase):
         self.services["frontend"]["health"] = "unhealthy"
         self.volume.side_effect = subprocess.TimeoutExpired("private-name", 10, output="private-name")
         self.report(alerts=["frontend", "volume_disk"])
+
+    def test_webhook_https_retries_redaction_recovery_and_replay(self):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        import ipaddress
+        now = dt.datetime.now(dt.timezone.utc)
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=1))
+                .not_valid_after(now + dt.timedelta(days=1))
+                .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+                               critical=False).sign(key, hashes.SHA256()))
+        tls = self.root / "server.pem"
+        tls.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        secret = self.root / "server.key"
+        secret.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                             serialization.NoEncryption()))
+        events = []
+        responses = iter([503, 204, 302, 204, 204])
+
+        class Receiver(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                events.append((self.headers["Idempotency-Key"], self.headers["Authorization"],
+                               json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(next(responses))
+                self.send_header("Location", "/unexpected")
+                self.end_headers()
+
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(tls, secret)
+        server = http.server.HTTPServer(("127.0.0.1", 0), Receiver)
+        self.addCleanup(server.server_close)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        path = self.root / "route.json"
+        path.write_text(json.dumps(dict(site="hq", token="private-name", ca_file=str(tls),
+                                        url=f"https://127.0.0.1:{server.server_port}/private-name")))
+        path.chmod(0o600)
+
+        def check(status, expected):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), patch.object(health.time, "sleep"):
+                rc = health.main(["--backup-dir", str(self.root), "--webhook-config", str(path)])
+            self.assertEqual(rc, status)
+            self.assertEqual(json.loads(buf.getvalue())["delivery"], expected)
+            self.assertNotIn("private-name", buf.getvalue())
+        check(0, "sent")
+        check(0, "unchanged")
+        self.services["backend"]["health"] = "unhealthy"
+        check(2, "failed")
+        self.assertEqual(len(events), 3)
+        check(1, "sent")
+        check(1, "unchanged")
+        self.services["backend"]["health"] = "healthy"
+        check(0, "sent")
+        self.assertEqual([e["event"] for _,_,e in events], ["healthy","healthy","alert","alert","recovered"])
+        for eid, auth, event in events:
+            self.assertEqual(eid, event["id"])
+            self.assertEqual(auth, "Bearer private-name")
+            self.assertNotIn("private-name", json.dumps(event))
+        self.assertEqual(events[0], events[1])
+        self.assertEqual(events[2], events[3])
+        for p in self.root.glob("delivery-*.json"):
+            self.assertNotIn("private-name", p.read_text())
+
+    def test_reject_insecure_destinations(self):
+        for url in ["http://host/path", "https://a@host", "https://host/#x", "https://host:0"]:
+            with self.assertRaises(ValueError):
+                health.transmit({"url":url}, {"id":"test"})
+
+    def test_rotate_only_owned_archives(self):
+        files = [self.root / ("ember-site-20261231T12000%dZ-" % i + "a"*24 + ".aegis") for i in range(3)]
+        for p in files:
+            p.touch()
+        backup.rotate(self.root, "ember-site-", files[2], 2)
+        self.assertFalse(files[0].exists())
+        self.assertTrue(all(p.exists() for p in [files[1],files[2],self.archive]))
 
     def test_systemd_scope_and_health(self):
         suffix = hashlib.sha256(os.fsencode(self.root)).hexdigest()[:12]

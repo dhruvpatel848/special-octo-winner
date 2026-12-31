@@ -98,7 +98,7 @@ The Linux image holds an exclusive directory lock for the life of the server and
 
 ## Release boundary
 
-Run the Compose smoke job on the target Docker platform and complete a recovery drill before admitting users. This is a single-node deployment. High availability, managed identity federation, automated disaster recovery and customer-specific integration validation remain separate release requirements.
+Run the Compose smoke job on the target Docker platform and complete a recovery drill before admitting users. The default stack is single-node. The [HA overlay](HA.md) provides automatic process failover on that host. See [host operations](HOST_HEALTH.md) for webhooks and verified cold backups. Test node loss, restoration and each [discovery integration](DISCOVERY.md) in the intended environment before relying on it.
 
 
 ## Direct inventory and alert connections

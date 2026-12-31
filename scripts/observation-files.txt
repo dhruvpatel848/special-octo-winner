@@ -176,7 +176,17 @@ frontend/vite.config.ts
 sandbox/services/svc.py
 scripts/deploy.py
 scripts/host_health.py
+scripts/endpoint_report.py
+scripts/verified_backup.py
+scripts/ha/kubernetes.py
+scripts/ha/standby.py
+scripts/ha/docker-compose.ha.yml
+backend/app/aws_schema.py
+backend/app/discovery.py
+frontend/src/pages/InventoryPublishers.tsx
 HOST_HEALTH.md
+HA.md
+DISCOVERY.md
 scripts/upgrade.py
 scripts/upgrade_manager.py
 scripts/storage.py

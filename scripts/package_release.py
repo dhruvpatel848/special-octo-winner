@@ -17,7 +17,7 @@ def build():
         if (src.resolve() != src.absolute() or src.resolve().relative_to(ROOT).as_posix() != path
                 or path in {"backend/app/seed.py", "backend/app/scenarios.py"}
                 or (src.suffix not in {".py", ".md", ".tsx", ".ts", ".css", ".svg"}
-                    and path not in {".env.example", "docker-compose.yml", "backend/requirements.txt",
+                    and path not in {".env.example", "docker-compose.yml", "scripts/ha/docker-compose.ha.yml", "backend/requirements.txt",
                                      "backend/Dockerfile", "backend/Dockerfile.dockerignore",
                                      "frontend/.dockerignore", "frontend/Dockerfile", "frontend/nginx.conf", "frontend/start-nginx.sh",
                                      "frontend/index.html", "frontend/package.json", "frontend/package-lock.json",

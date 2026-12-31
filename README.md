@@ -1,5 +1,7 @@
 # Emberwatch Cyber Defense
 
+See the [discovery marketplace and data flow](DISCOVERY.md), [failover architecture](HA.md) and [alerting and backup operations](HOST_HEALTH.md). The customer distribution keeps enforcement disabled.
+
 **Install the single-node observation service** with the [deployment guide](DEPLOYMENT.md). The local development workflows below are for isolated testing.
 
 Emberwatch includes a read-only GCP Fleet exposure workflow, a policy-controlled defence sandbox, and the legacy local host and synthetic mission workflows. See the [approved strategy](AUTONOMOUS_DEFENCE_STRATEGY.md) for pilot scope and release criteria.

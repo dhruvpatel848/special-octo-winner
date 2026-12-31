@@ -1,5 +1,7 @@
 # Emberwatch | Organization setup
 
+New in this release: [continuous discovery and endpoint enrollment](DISCOVERY.md), [optional active/passive deployment](HA.md) and [external alerts and verified backup](HOST_HEALTH.md). Start with the standard stack and verify HTTPS and recovery before enabling the optional overlay.
+
 The workspace requires [independent publishers and verified retention](GCP_EVIDENCE.md) before live dispatch. Follow that guide before enrollment.
 
 This source distribution runs on one Docker host in observation mode. Your team owns the administrator account, encryption keys and data volume. No accounts, existing records or connection secrets are included.

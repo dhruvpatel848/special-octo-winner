@@ -1,5 +1,7 @@
 # Direct alert connections
 
+For inbound asset correlation see [discovery coverage](DISCOVERY.md). For outbound operational webhooks see [host monitoring](HOST_HEALTH.md). Outbound health events contain infrastructure check results and no incident payloads.
+
 Use [Settings → Connections](DEPLOYMENT.md#direct-inventory-and-alert-connections). Choose a service and provide a read-only account. Test the service base URL before saving.
 
 | Source | Credential | Observations |

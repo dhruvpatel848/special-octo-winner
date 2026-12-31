@@ -44,10 +44,11 @@ STATE_FORMAT = ("{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}} 
                 "{{.RestartCount}} {{.State.OOMKilled}} {{.State.ExitCode}}")
 
 
-def service_state(service):
+def service_state(service, *, ha=False):
     # Allowlist fields at source. Docker logs, probe output and Config.Env may contain secrets.
     try:
-        ids = compose("ps", "--all", "-q", service, capture_output=True, timeout=10).stdout.split()
+        overlay=("-f","scripts/ha/docker-compose.ha.yml") if ha else ()
+        ids = compose(*overlay,"ps", "--all", "-q", service, capture_output=True, timeout=10).stdout.split()
         if not ids:
             return {"status": "absent"}
         if len(ids) != 1 or not re.fullmatch(rb"[0-9a-f]{12,64}", ids[0]):

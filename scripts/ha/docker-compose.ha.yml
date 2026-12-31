@@ -1,0 +1,39 @@
+services:
+  backend:
+    command: ["python", "/opt/standby.py"]
+    environment:
+      EMBER_INSTANCE: backend
+    volumes:
+      - ./scripts/ha/standby.py:/opt/standby.py:ro
+      - leader:/home/aegis
+    healthcheck:
+      test: ["CMD", "python", "/opt/standby.py", "check"]
+  standby:
+    extends:
+      file: docker-compose.yml
+      service: backend
+    command: ["python", "/opt/standby.py"]
+    environment:
+      EMBER_INSTANCE: standby
+    volumes:
+      - ./scripts/ha/standby.py:/opt/standby.py:ro
+      - leader:/home/aegis
+    healthcheck:
+      test: ["CMD", "python", "/opt/standby.py", "check"]
+  frontend:
+    volumes:
+      - ./scripts/ha/nginx.active.conf:/etc/nginx/nginx.conf:ro
+      - type: volume
+        source: leader
+        target: /run/leader
+        read_only: true
+        volume:
+          nocopy: true
+    depends_on:
+      backend:
+        condition: service_started
+      standby:
+        condition: service_started
+
+volumes:
+  leader: {}

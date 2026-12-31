@@ -54,4 +54,24 @@ Arrange continued user-manager availability after logout with your host administ
 3. **Manager warning.** Check system versus user scope, logout persistence, unit status and the last maintenance record. Resolve interrupted updates using [the upgrade guide](UPGRADE.md). Do not manually clear a gate or launch competing writers.
 4. **Recovery exercise.** Record the most recent committed record restored, elapsed downtime, lost changes and recovery steps at representative data size. Verify sign-in, separation of roles, decrypted integrations, counts, evidence history and disabled dispatch before cutover. Require sign-off against the organization's recovery time and data loss limits.
 
-This release uses a single host and single writable data volume. There is no automatic failover. For disaster recovery, fence the old writer, restore to an isolated replacement, validate and switch traffic once. Do not run active replicas against shared storage or independent restored copies. Requirements for continuous availability or cross-site consistency need separate architecture and failover validation.
+The [optional HA overlay](HA.md) handles process failure on one Linux host. Fence the old writer before replacing a host, validate an isolated restore and switch traffic once. Never run two active writers or independent restored copies. Continuous availability and cross-site consistency require separate validation.
+
+## External alerts
+
+Provide a private JSON configuration outside the workspace. Its required fields are site (a short slug) and url (the HTTPS receiver). Optional token supplies bearer authentication and ca_file selects a trusted CA. Use owner-only mode 0700 for its directory and 0600 for the file. Keep state and configuration out of the release. The receiver must accept JSON POST with an Idempotency-Key, deduplicate by id and return 2xx. Verify you receive the initial healthy or alert event, then a recovered event after resolving a deliberate test warning.
+
+    python3 scripts/host_health.py --backup-dir "$BACKUPS" --webhook-config "$WEBHOOK_CONFIG"
+
+Run every minute with an external scheduler. Include --ha on the overlay to monitor both APIs. Events carry site, id, observed_at in epoch seconds, event, checks and alerts. Identical alert sets are suppressed. Transport errors, throttling and server failures retry up to three total attempts. Failed delivery persists for replay on the next invocation. Exit 2 signals delivery failure. Monitor missed runs and missing HTTPS readiness separately from outside the host. A local monitor cannot emit while its host is down.
+
+## Scheduled backup with restore verification
+
+Create a dedicated owner-only directory outside the installation and protect its storage. For unattended operation schedule the following through the deployment account's Linux scheduler during an approved maintenance window. This interrupts service and must not overlap upgrades. Supply --ha on the overlay. The job rejects unexpected volume users.
+
+    python3 scripts/verified_backup.py --backup-dir "$BACKUPS" --keep 14 --allow-downtime
+
+Example crontab for the standard stack after setting the absolute installation and backup paths as cron environment variables
+
+    15 2 * * * cd "$INSTALL" && /usr/bin/python3 scripts/verified_backup.py --backup-dir "$BACKUPS" --keep 14 --allow-downtime
+
+Only after a successful isolated restore does the job publish the archive and prune older project-owned copies. A failed job exits nonzero. Page the operator on failure and check actual service state after any interruption. Keep the backup key and original integration key in separate custody. Replicate completed archives off-host, maintain independent retention, and rehearse [recovery](DEPLOYMENT.md#cold-backup-and-recovery-drill) on a separate machine. The restore test validates archive recovery, not application-level business continuity or off-site replication.

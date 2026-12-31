@@ -1,4 +1,13 @@
 # Emberwatch | Board decision and enterprise product review
+## Discovery and availability review
+
+**Controlled observation only.** Google dispatch, legacy host changes and autonomous remediation remain disabled. The [marketplace](DISCOVERY.md) has 28 general connection profiles and 139 AWS Config service filters using 472 resource schema names. These are not 167 independently validated products. Read-only endpoint publishing, recorded monitoring metrics, directory reads and mapped API snapshots complement existing cloud and vendor connectors. There is no active network scanner. New metadata tables initialize on startup. Cross-source merging requires an explicit shared identifier domain. Verify identity reuse and source ownership before merging.
+
+**CTO and operations.** The [HA overlay](HA.md) took over twice on disposable Linux containers, preserving a shared-volume marker. A paired encrypted backup job stopped both API containers and restored into a disposable volume. The first pair backup measured 14.11 seconds of downtime. The single host and volume remain shared failure points. The optional cluster generator has structural tests only. Require CSI fencing, replacement-host restore, web replica and node-loss drills, independent outage monitoring, immutable off-site retention and business recovery objectives before production.
+
+**SOC and security.** The browser saved a custom inventory mapping, observed scheduled collection and rejected a revoked feed. The HTTPS endpoint reporter refreshed a stable asset twice and failed after revocation. The synthetic HTTPS load run returned 1,621 successful paced reads across three stages, with 459 ms p95 at 50 sessions. Seven host tests include HTTPS alert delivery, replay, deduplication and recovery using an isolated receiver. External monitoring recipients, publisher deployment and actual tenant permissions remain customer acceptance gates. Verify provider-level counts, repeated identifiers, secret rotation, stale assets, collector outage and authorized retention. No performance or uptime guarantee is implied.
+
+**Reproduce** with the repository tests in backend/tests/test_discovery.py, scripts/test_cluster.py, scripts/test_host_health.py and frontend/scripts/check-fix-review.mjs. Build the ZIP before scripts/test_host_recovery.py, scripts/test_failover.py and scripts/load_release.py. Use separate installation and project names and no live credentials. See [operator procedures](HOST_HEALTH.md).
 
 ## CXO acceptance update for acf3edf
 

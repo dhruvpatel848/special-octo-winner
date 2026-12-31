@@ -99,7 +99,7 @@ def transport(config, secret):
     auth = config.auth
     cloud_sources.validate(config)
     if auth == "AWS Signature V4":
-        if config.provider in ("securityhub","guardduty","aws_assets","aws_logs"):
+        if config.provider in ("securityhub","guardduty","aws_assets","aws_logs") or config.provider.startswith("aws_config_"):
             return cloud_sources.cloud_findings.aws_reader(config,secret,exchange,deadline)
         return cloud_sources.ec2(config,secret,exchange,deadline)
     if auth == "Service account":
@@ -129,6 +129,8 @@ def transport(config, secret):
 
     def request(method, path, params=None, json=None):
         import json as encoding
+        if config.provider=="mapped_inventory" and method=="GET" and path=="":
+            return exchange(config.url,"GET",headers,None,12)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ConnectionFailure("Sync exceeded two minutes. Reduce the source scope.")

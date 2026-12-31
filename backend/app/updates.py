@@ -1,5 +1,6 @@
 """Local administrator bridge to the host's fixed-operation upgrade supervisor."""
 import json
+import os
 import socket
 import time
 from typing import Annotated, Literal
@@ -80,6 +81,8 @@ def _actor(request: Request):
 
 
 def _exchange(command):
+    if os.environ.get("EMBER_INSTANCE"):
+        raise OSError("Host updates unavailable in HA mode")
     if not hasattr(socket, "AF_UNIX"):
         raise OSError("Local control unavailable")
     deadline = time.monotonic() + 4

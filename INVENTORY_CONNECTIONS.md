@@ -1,5 +1,7 @@
 # Direct inventory connections
 
+See [continuous discovery](DISCOVERY.md) for the marketplace, AWS service-specific profiles, endpoint enrollment, passive telemetry, SCIM directory reads, field mapping, identity domains, snapshot reconciliation and limits.
+
 Use [Settings → Connections](DEPLOYMENT.md#direct-inventory-and-alert-connections) with a separate account for each source. Use the service base URL, leaving the collection path to Emberwatch.
 
 | Source | Account and read scope | Collection |

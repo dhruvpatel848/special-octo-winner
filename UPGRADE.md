@@ -4,6 +4,10 @@ The workspace requires [independent publishers and verified retention](GCP_EVIDE
 
 This build starts without Google credentials, enrolled policies or an active model connection. The supplied Compose profile explicitly sets `EMBER_GCP_DISPATCH` to **off**. Enrollment, votes, ticket updates and stop recovery cannot enable Google writes. Keep this setting off. Do not enroll production resources.
 
+## Availability and discovery migration
+
+Startup adds inventory_mappings and inventory_memberships without rewriting historical asset IDs. Existing inventory stays source-scoped. Review [mapping rules](DISCOVERY.md) before sharing identity namespaces. Verify a cold backup and preserve bootstrap keys before installing. Shut down the [HA overlay](HA.md) and return to the standard two-service stack before using the updater. Older launchers do not know about the standby. Never run them while it is attached. Recreate the overlay after upgrading.
+
 ## Case operations
 
 Startup adds checklist, retirement, connector and receipt tables to the console database. Older cases continue under their original review rules. Back up the volume before upgrading. Restoring a cold backup removes the ServiceNow connection and cached receipts, preserves the signed history and freezes Google changes.

@@ -32,7 +32,7 @@ export default function Settings() {
     {production && role==='admin' && <>
       <nav aria-label="Settings sections" className="flex flex-wrap gap-2 text-sm">
         {['Access',...(principal?.startsWith('oidc:')?[]:['Resources','SSO','Directory']),'Email','Connections','Google Cloud','Providers',...(local?['Enforcement']:[]),...(local&&!scope?['Updates']:[])].filter(x=>passwords||x!=='Email').map(x=>
-          <button key={x} className="rounded-xl bg-ink-800 px-4 py-2 hover:text-accent" onClick={()=>document.getElementById('settings-'+x)?.scrollIntoView({block:'start'})}>{x}</button>)}
+          <button key={x} className="rounded-xl bg-ink-800 px-4 py-2 hover:text-accent" onClick={()=>document.getElementById('settings-'+x)?.scrollIntoView({block:'start'})}>{x==='Connections'?'Marketplace':x}</button>)}
       </nav>
       <div id="settings-Access"><Users/></div>
       {!principal?.startsWith('oidc:') && <><div id="settings-Resources"><ResourceAccess/></div><div id="settings-SSO"><SingleSignOn/></div><div id="settings-Directory"><DirectorySync/></div></>}

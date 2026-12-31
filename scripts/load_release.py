@@ -174,6 +174,26 @@ def exercise(root, run, duration):
     assert call(session(), "/readyz") == {"status": "ready"}
     call(session(), "/api/users", expected=401)
     admin = activate(OWNER, "admin", dotenv_values(root / ".env")["AEGIS_ADMIN_TOKEN"])
+    feeds="/api/integrations/inventory"
+    enrolled=call(admin,feeds,dict(name="Endpoint report",kind="Generic"))
+    key=root/"publisher.key"
+    key.touch(mode=0o600)
+    key.write_text(enrolled["token"])
+    agent=[sys.executable,"scripts/endpoint_report.py","--origin",ORIGIN,"--key-file",str(key),
+           "--device-id","isolated-device","--ca",str(root/"ca.pem")]
+    run(*agent)
+    run(*agent)
+    record=next(f for f in call(admin,feeds) if f["id"]==enrolled["id"])
+    assert record["count"]==1 and record["received"]
+    call(admin,feeds+"/"+record["id"]+"/disable?revision="+str(record["revision"]),{})
+    try:
+        run(*agent,capture_output=True)
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("Revoked source remained active")
+    key.unlink()
+    print("PASS endpoint reporter TLS, stable identity, revocation")
     with connect(
         ORIGIN.replace("http", "ws") + "/ws",
         origin=ORIGIN,

@@ -67,6 +67,8 @@ def start(directory, credential):
             if urlsplit(self.path).path == "/services/alerts/fired_alerts/-":
                 return self.reply("Bearer", {"paging":{"total":1},"entry":[{"name":"Access review",
                     "content":{"sid":"sid-1","severity":5,"trigger_time":datetime.now(timezone.utc).timestamp()}}]})
+            if self.path=="/inventory":
+                return self.reply("Bearer",{"result":[{"sys_id":"ci-2","name":"managed.internal"}]})
             if urlsplit(self.path).path != "/api/now/table/cmdb_ci":
                 return self.send_error(404)
             self.reply("Bearer", {"result":[{"sys_id":"ci-1","name":"billing.internal"}]})
