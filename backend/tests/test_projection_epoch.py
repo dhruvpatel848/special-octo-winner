@@ -4,6 +4,30 @@ from sqlalchemy import create_engine
 from app import read_snapshot
 
 
+def test_telemetry_projection_backfills_and_tracks_transactions():
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE projection_epoch(name TEXT PRIMARY KEY,epoch INTEGER)")
+        db.execute("CREATE TABLE telemetry(id INTEGER PRIMARY KEY,source TEXT,parsed INTEGER)")
+        db.executemany("INSERT INTO telemetry VALUES(?,?,?)",[(1,"edr",1),(2,"edr",1),(3,"dns",0)])
+        read_snapshot.install_telemetry_counts(db)
+        read_snapshot.install_telemetry_counts(db)
+        db.commit()
+
+        def verify():
+            assert sorted(db.execute("SELECT * FROM telemetry_counts")) == sorted(db.execute(
+                "SELECT source,parsed,count(*) FROM telemetry GROUP BY source,parsed"))
+
+        verify()
+        db.execute("UPDATE telemetry SET source='dns',parsed=0 WHERE id=1")
+        db.execute("INSERT INTO telemetry VALUES(4,'edr',0)")
+        db.execute("DELETE FROM telemetry WHERE id=2")
+        verify()
+        db.rollback()
+        verify()
+        db.execute("DELETE FROM telemetry")
+        verify()
+
+
 def test_alert_snapshot_invalidation(tmp_path,monkeypatch):
     path=tmp_path/"epochs.db"
     monkeypatch.setattr(read_snapshot,"engine",create_engine("sqlite:///"+path.as_posix()))

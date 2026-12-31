@@ -312,9 +312,10 @@ def init_db() -> None:
         case_tickets.migrate()
     Base.metadata.create_all(engine)
     if access.production and engine.name=="sqlite":
-        from .read_snapshot import install_revisions
+        from .read_snapshot import install_revisions, install_telemetry_counts
         with engine.begin() as connection:
             install_revisions(connection.connection.driver_connection)
+            install_telemetry_counts(connection.connection.driver_connection)
 
 
 @contextmanager

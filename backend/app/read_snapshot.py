@@ -8,6 +8,44 @@ from fastapi.responses import JSONResponse, Response
 from .db import engine
 
 
+def install_telemetry_counts(db):
+    """Backfill once under the writer lock and maintain counts within each mutation."""
+    db.execute("""CREATE TABLE IF NOT EXISTS telemetry_counts(
+        source TEXT NOT NULL, parsed INTEGER NOT NULL, n INTEGER NOT NULL CHECK(n>=0),
+        PRIMARY KEY(source,parsed))""")
+    plus = """INSERT INTO telemetry_counts VALUES(NEW.source,NEW.parsed,1)
+              ON CONFLICT(source,parsed) DO UPDATE SET n=n+1;"""
+    minus = """UPDATE telemetry_counts SET n=n-1 WHERE source=OLD.source AND parsed=OLD.parsed;
+               DELETE FROM telemetry_counts WHERE source=OLD.source AND parsed=OLD.parsed AND n=0;"""
+    for event,body in [("INSERT",plus),("DELETE",minus),("UPDATE OF source,parsed",minus+plus)]:
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS telemetry_v1_{event.split()[0]}
+                       AFTER {event} ON telemetry BEGIN {body} END""")
+    if not db.execute("SELECT 1 FROM projection_epoch WHERE name='telemetry_v1'").fetchone():
+        db.execute("DELETE FROM telemetry_counts")
+        db.execute("INSERT INTO telemetry_counts SELECT source,parsed,count(*) FROM telemetry GROUP BY source,parsed")
+        db.execute("INSERT INTO projection_epoch VALUES('telemetry_v1',1)")
+
+
+def telemetry_counts(session):
+    from sqlalchemy import func, text
+    from .access import access
+    from .db import TelemetryEvent as Event
+
+    if access.production and session.get_bind().name == "sqlite":
+        session.flush()
+        rows = session.execute(text("SELECT source,parsed,n FROM telemetry_counts ORDER BY source"))
+    else:
+        rows = session.query(Event.source,Event.parsed,func.count()).group_by(Event.source,Event.parsed)
+    return {(source,bool(parsed)):n for source,parsed,n in rows}
+
+
+def source_totals(counts):
+    totals = {}
+    for (source,_), n in counts.items():
+        totals[source] = totals.get(source,0)+n
+    return totals
+
+
 def install_revisions(db):
     """Advance the affected projection in the same transaction as its inputs."""
     db.execute("CREATE TABLE IF NOT EXISTS projection_epoch (name TEXT PRIMARY KEY, epoch INTEGER NOT NULL)")

@@ -27,10 +27,13 @@ def _zone(ip: str) -> tuple[str, str | None]:
     return "unknown", None
 
 
-def coverage_metrics() -> dict[str, Any]:
+def coverage_metrics(counts=None) -> dict[str, Any]:
     with session_scope() as s:
-        total = s.query(TelemetryEvent).count()
-        unparsed = s.query(TelemetryEvent).filter(TelemetryEvent.parsed.is_(False)).count()
+        if counts is None:
+            from ..read_snapshot import telemetry_counts
+            counts = telemetry_counts(s)
+        total = sum(counts.values())
+        unparsed = sum(n for (_,parsed),n in counts.items() if not parsed)
         ot = s.query(Asset).filter(Asset.category == "ot", Asset.known.is_(True)).all()
         verified = [a for a in ot if "ot_passive_identity" in (a.discovery_sources or [])]
         incomplete = [a.id for a in ot if not (a.vendor and a.model and a.firmware)]

@@ -186,6 +186,7 @@ backend/app/discovery.py
 frontend/src/pages/InventoryPublishers.tsx
 HOST_HEALTH.md
 HA.md
+RESILIENCE.md
 DISCOVERY.md
 scripts/upgrade.py
 scripts/upgrade_manager.py

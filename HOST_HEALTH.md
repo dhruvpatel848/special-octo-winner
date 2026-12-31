@@ -66,6 +66,8 @@ Run every minute with an external scheduler. Include --ha on the overlay to moni
 
 ## Scheduled backup with restore verification
 
+The local collector bounds its own rolling history to 6,000 recognized host events. Cloud and external telemetry are outside this window. Plan storage, archival and retention for the full incoming volume, monitor free space and size the recovery host for the restored database plus temporary files and indexes. A new release cannot reconstruct evidence already removed by earlier versions. Reconcile older records against preserved backups and provider history.
+
 Create a dedicated owner-only directory outside the installation and protect its storage. For unattended operation schedule the following through the deployment account's Linux scheduler during an approved maintenance window. This interrupts service and must not overlap upgrades. Supply --ha on the overlay. The job rejects unexpected volume users.
 
     python3 scripts/verified_backup.py --backup-dir "$BACKUPS" --keep 14 --allow-downtime

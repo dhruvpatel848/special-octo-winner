@@ -300,7 +300,7 @@ def overview() -> dict[str, Any]:
         severity_keys = ("critical", "high", "medium", "low")
         services = [b.to_dict() for b in s.query(BusinessService).all()]
         missions = [m.to_dict() for m in s.query(Mission).order_by(Mission.started_at.desc()).limit(8).all()]
-        tele = s.query(TelemetryEvent.source, func.count()).group_by(TelemetryEvent.source).all()
+        counts = read_snapshot.telemetry_counts(s)
         pending = s.query(Approval).filter(Approval.status == "pending").count()
         agents_active = s.query(AgentVersion).filter(AgentVersion.status == "active").count()
         generated = s.query(AgentVersion).filter(AgentVersion.kind == "generated").count()
@@ -315,8 +315,8 @@ def overview() -> dict[str, Any]:
         "alerts": {"total": alert_counts[0], "by_severity": dict(zip(severity_keys, alert_counts[3:])),
                    "correlated": alert_counts[1], "new": alert_counts[2]},
         "services": services, "missions": missions, "active_mission": act.id if act else None,
-        "telemetry_by_source": {k: v for k, v in tele}, "pending_approvals": pending,
-        "agents": {"active": agents_active, "generated": generated}, "coverage": coverage_metrics(),
+        "telemetry_by_source": read_snapshot.source_totals(counts), "pending_approvals": pending,
+        "agents": {"active": agents_active, "generated": generated}, "coverage": coverage_metrics(counts),
     }
 
 
@@ -397,7 +397,8 @@ def telemetry(source: str | None = None, parsed: bool | None = None, q: str | No
             query = query.filter(TelemetryEvent.parsed.is_(parsed))
         if q:
             query = query.filter((TelemetryEvent.event_type.contains(q)) | (TelemetryEvent.asset_id.contains(q)) | (TelemetryEvent.raw.contains(q)))
-        total = query.count()
+        total = query.count() if q else sum(n for (src,ok),n in read_snapshot.telemetry_counts(s).items()
+                                           if (not source or source==src) and (parsed is None or ok==parsed))
         items = [t.to_dict() for t in query.order_by(TelemetryEvent.ts.desc(), TelemetryEvent.id.desc())
                  .offset(offset).limit(limit).all()]
     return {"total": total, "items": items}
@@ -920,8 +921,8 @@ async def soc_executive() -> dict[str, Any]:
         alert_closed = s.query(Alert).filter(Alert.status == "closed").count()
         recent_alerts = s.query(Alert.ts, Alert.severity).filter(Alert.ts > trend_start, Alert.ts <= now).all()
         mission_rows = [m.to_dict() for m in s.query(Mission).order_by(Mission.started_at.desc()).limit(12).all()]
-        tele_total = s.query(TelemetryEvent).count()
-        tele_by_src = dict(s.query(TelemetryEvent.source, func.count()).group_by(TelemetryEvent.source).all())
+        tele_by_src = read_snapshot.source_totals(read_snapshot.telemetry_counts(s))
+        tele_total = sum(tele_by_src.values())
         pending_approvals = s.query(Approval).filter(Approval.status == "pending").count()
         services_rows = [b.to_dict() for b in s.query(BusinessService).all()]
 

@@ -43,6 +43,8 @@ flowchart TD
 
 ## Separate Kubernetes deployment option
 
+Health probes send the trusted internal Host header while connecting to the pod IP. If probes return 400, render a fresh manifest and compare the three writer probes. Preserve application host validation. With only two workers a lost node leaves one gateway until another worker becomes available. An unavailable writer also causes gateway readiness to fail. Plan for a service interruption and client retries with operation reconciliation.
+
 The generator produces a Kubernetes List for platform review. It has not been deployed to a customer cluster. Use a dedicated namespace, a network policy implementation, a CSI driver supporting ReadWriteOncePod with storage-level fencing and durable POSIX volume semantics, a restricted load balancer and two schedulable web nodes. Verify the cluster honors source ranges. Select images built from this ZIP and pin both by digest. Review resource limits and permit only required provider egress. Use a secret manager to create ember-bootstrap with AEGIS_INTEGRATION_KEY, AEGIS_ADMIN_TOKEN and EMBER_ADMIN_EMAIL and ember-tls with tls.crt and tls.key. Protect and back up these secrets independently. Neither secrets nor an active cloud identity are generated.
 
     python3 scripts/ha/kubernetes.py cluster --namespace "$NS" --domain "$FQDN" --storage "$CSI_CLASS" --size "$SIZE_GIB" --api "$API_IMAGE" --web "$WEB_IMAGE" --cidr "$CLIENT_NETWORK" > ember-list.json

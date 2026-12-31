@@ -131,6 +131,8 @@ with session_scope() as db:
     retained=db.query(TelemetryEvent).filter_by(source='edr',event_type='heartbeat').count()
     print('Ingested and retained',expected,retained)
     assert retained==expected
+    from app.read_snapshot import telemetry_counts
+    assert telemetry_counts(db)[("edr",True)]==expected
 """
 
 
